@@ -1,0 +1,6 @@
+{
+  "name": "Coffee B POS",
+  "description": "Point of Sale dan manajemen kedai kopi Coffee B terhubung ke Google Sheets via Google Apps Script.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
