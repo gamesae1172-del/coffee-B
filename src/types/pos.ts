@@ -39,6 +39,8 @@ export interface TransactionRecord {
   Jam: string; // HH:mm
   Shift: ShiftName;
   Nama_Kasir: string;
+  cashierUid?: string;
+  cashierEmail?: string;
   Tipe_Pesanan: OrderType;
   Meja_Area: string;
   Detail_Item: string;
@@ -67,12 +69,21 @@ export interface StoreSettings {
   Owner_PIN: string;
   Alamat_Toko: string;
   Footer_Struk: string;
+  GAS_URL?: string;
 }
 
 export interface CashierSession {
+  uid: string;
+  email: string;
   cashierName: string;
+  photoURL?: string;
   shift: ShiftName;
   startedAt: string;
+}
+
+export interface OwnerEmailEntry {
+  email: string;
+  addedByUid: string;
 }
 
 export type AppTab = 'pos' | 'menu-promo' | 'laporan' | 'pengaturan';
@@ -105,4 +116,5 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   Owner_PIN: '1234',
   Alamat_Toko: 'Coffee B · Jam Operasional 08.00 - 22.00 WIB',
   Footer_Struk: 'Terima kasih telah berkunjung ke Coffee B!',
+  GAS_URL: '',
 };

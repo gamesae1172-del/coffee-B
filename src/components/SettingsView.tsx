@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Link2,
   RefreshCw,
@@ -9,8 +9,11 @@ import {
   Save,
   Lock,
   Code2,
+  UserPlus,
+  Trash2,
+  ShieldCheck,
 } from 'lucide-react';
-import { StoreSettings } from '../types/pos';
+import { OwnerEmailEntry, StoreSettings } from '../types/pos';
 import { GAS_CODE_GS } from '../utils/gasScript';
 import { BrandLogo } from './BrandLogo';
 
@@ -19,6 +22,10 @@ interface SettingsViewProps {
   lastSync: string;
   pendingCount: number;
   settings: StoreSettings;
+  ownerEmails: OwnerEmailEntry[];
+  rootOwnerEmail: string;
+  onAddOwnerEmail: (email: string) => Promise<void>;
+  onRemoveOwnerEmail: (email: string) => Promise<void>;
   onSaveGasUrl: (url: string) => void;
   onTestAndSync: (urlToTest: string) => Promise<{
     syncedPendingCount: number;
@@ -35,6 +42,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   lastSync,
   pendingCount,
   settings,
+  ownerEmails,
+  rootOwnerEmail,
+  onAddOwnerEmail,
+  onRemoveOwnerEmail,
   onSaveGasUrl,
   onTestAndSync,
   onSaveSettings,
@@ -54,8 +65,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [isSavingStore, setIsSavingStore] = useState(false);
   const [storeFeedback, setStoreFeedback] = useState<string | null>(null);
 
+  const [newOwnerEmail, setNewOwnerEmail] = useState('');
+  const [ownerEmailMsg, setOwnerEmailMsg] = useState<string | null>(null);
+  const [isAddingOwner, setIsAddingOwner] = useState(false);
+
   const [copiedCode, setCopiedCode] = useState(false);
   const [showCodePreview, setShowCodePreview] = useState(false);
+
+  useEffect(() => {
+    setUrlInput(gasUrl);
+  }, [gasUrl]);
+
+  useEffect(() => {
+    setLogoUrlInput(settings.Logo_URL);
+    setOwnerPinInput(settings.Owner_PIN || '1234');
+    setAlamatInput(settings.Alamat_Toko);
+    setFooterInput(settings.Footer_Struk);
+  }, [settings]);
+
+  const handleAddOwnerSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = newOwnerEmail.trim().toLowerCase();
+    if (!cleaned || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleaned)) {
+      setOwnerEmailMsg('Masukkan alamat Gmail yang valid.');
+      return;
+    }
+    setIsAddingOwner(true);
+    setOwnerEmailMsg(null);
+    try {
+      await onAddOwnerEmail(cleaned);
+      setNewOwnerEmail('');
+      setOwnerEmailMsg(`Akun ${cleaned} sekarang memiliki akses Owner di semua perangkat.`);
+    } catch (err) {
+      setOwnerEmailMsg(err instanceof Error ? err.message : 'Gagal menambahkan Gmail Owner.');
+    } finally {
+      setIsAddingOwner(false);
+    }
+  };
 
   const handleTestSync = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -108,8 +154,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const res = await onSaveSettings(next);
       setStoreFeedback(
         res.synced
-          ? 'Pengaturan toko & logo kustom tersimpan dan disinkronkan ke Google Sheets.'
-          : 'Pengaturan toko disimpan di browser (Google Sheets belum terhubung).'
+          ? 'Pengaturan toko & logo kustom tersimpan dan otomatis tersinkron ke semua perangkat kasir.'
+          : 'Pengaturan toko disimpan di browser.'
       );
     } finally {
       setIsSavingStore(false);
@@ -178,7 +224,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E4D8C5] font-mono text-xs text-[#2C1E16] focus:outline-none focus:ring-2 focus:ring-[#B07D4F]"
             />
             <p className="text-[11px] text-[#6E5647] mt-1.5">
-              URL disimpan di localStorage browser. Jika kosong atau offline, transaksi tetap aman tersimpan lokal dan dapat disinkronkan kapan saja.
+              URL tersimpan otomatis untuk seluruh perangkat Owner & Kasir. Jika kosong atau offline, transaksi tetap tersimpan aman dan dapat disinkronkan kapan saja.
             </p>
           </div>
 
@@ -324,6 +370,70 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <span>{isSavingStore ? 'Menyimpan...' : 'Simpan Pengaturan Toko'}</span>
           </button>
         </form>
+      </div>
+
+      {/* Multi-Device Owner Gmail Access */}
+      <div className="bg-[#FFFDF9] border border-[#E4D8C5] rounded-2xl p-5 space-y-4">
+        <div className="flex items-center gap-2.5">
+          <ShieldCheck className="w-5 h-5 text-[#B07D4F]" />
+          <div>
+            <h2 className="font-display font-bold text-lg text-[#2C1E16]">
+              Akun Gmail Owner (Multi-Perangkat)
+            </h2>
+            <p className="text-xs text-[#6E5647]">
+              Tambahkan email Gmail lain yang diizinkan mengubah Menu, Promo, dan Pengaturan dari HP mana pun. Perubahan langsung tersinkron real-time ke semua kasir.
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={handleAddOwnerSubmit} className="flex flex-col sm:flex-row gap-2.5">
+          <input
+            type="email"
+            value={newOwnerEmail}
+            onChange={(e) => setNewOwnerEmail(e.target.value)}
+            placeholder="contoh: partner.coffeeb@gmail.com"
+            className="flex-1 px-3.5 py-2.5 rounded-xl bg-white border border-[#E4D8C5] text-sm text-[#2C1E16] focus:outline-none focus:ring-2 focus:ring-[#B07D4F]"
+          />
+          <button
+            type="submit"
+            disabled={isAddingOwner}
+            className="px-4 py-2.5 rounded-xl bg-[#2C1E16] hover:bg-[#3E2B20] text-[#F7F1E5] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50"
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>{isAddingOwner ? 'Menambahkan...' : 'Tambah Gmail Owner'}</span>
+          </button>
+        </form>
+
+        {ownerEmailMsg && (
+          <p className="text-xs text-[#2C1E16] bg-[#F7F1E5] border border-[#E4D8C5] rounded-xl px-3 py-2">
+            {ownerEmailMsg}
+          </p>
+        )}
+
+        <div className="divide-y divide-[#E4D8C5] border border-[#E4D8C5] rounded-xl overflow-hidden bg-white">
+          <div className="px-3.5 py-2.5 flex items-center justify-between text-xs">
+            <span className="font-mono font-semibold text-[#2C1E16]">{rootOwnerEmail}</span>
+            <span className="text-[#6E5647]">Owner Utama</span>
+          </div>
+          {ownerEmails
+            .filter((e) => e.email !== rootOwnerEmail)
+            .map((entry) => (
+              <div
+                key={entry.email}
+                className="px-3.5 py-2.5 flex items-center justify-between text-xs"
+              >
+                <span className="font-mono text-[#2C1E16]">{entry.email}</span>
+                <button
+                  type="button"
+                  onClick={() => onRemoveOwnerEmail(entry.email)}
+                  className="p-1.5 rounded-lg text-[#6E5647] hover:text-red-700 hover:bg-red-50 cursor-pointer"
+                  aria-label={`Hapus akses ${entry.email}`}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+        </div>
       </div>
 
       {/* Built-in Setup Guide & Code.gs */}

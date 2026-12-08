@@ -69,8 +69,8 @@ export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
     setFeedback({
       type: synced ? 'ok' : 'warn',
       text: synced
-        ? `${label} berhasil disimpan & tersinkron ke Google Sheets.`
-        : `${label} disimpan di lokal (Google Sheets belum tersambung / offline).`,
+        ? `${label} berhasil disimpan & otomatis terupdate di semua kasir.`
+        : `${label} disimpan di lokal.`,
     });
   };
 
@@ -197,7 +197,7 @@ export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
             Kelola Menu & Promo
           </h1>
           <p className="text-sm text-[#6E5647] mt-0.5">
-            Tambah menu, ubah harga, tandai stok habis, atau atur promo diskon langsung tersinkron ke Google Sheets.
+            Tambah menu, ubah harga, tandai stok habis, atau atur promo diskon—otomatis terupdate real-time di semua HP kasir.
           </p>
         </div>
 
