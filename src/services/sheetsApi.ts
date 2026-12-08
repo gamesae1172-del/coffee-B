@@ -22,11 +22,14 @@ export const STORAGE_KEYS = {
 
 const SYNC_CHANNEL_NAME = 'coffeeb_pos_sync';
 
-export interface SyncedBundle {
+export interface ServerSnapshot {
+  version: number;
+  gasUrl: string;
   menu: MenuItem[];
   promo: PromoItem[];
   transaksi: TransactionRecord[];
   pengaturan: StoreSettings;
+  lastSync: string;
 }
 
 export function broadcastLocalSync(reason: string = 'update'): void {
@@ -89,6 +92,12 @@ export function saveGasUrl(url: string): void {
 
 export function getLastSyncTime(): string {
   return localStorage.getItem(STORAGE_KEYS.LAST_SYNC) || '';
+}
+
+export function saveLastSyncTime(iso: string): void {
+  if (iso) {
+    localStorage.setItem(STORAGE_KEYS.LAST_SYNC, iso);
+  }
 }
 
 export function loadLocalMenu(): MenuItem[] {
@@ -157,7 +166,12 @@ export function savePendingTransactions(txs: TransactionRecord[]): void {
   localStorage.setItem(STORAGE_KEYS.PENDING_TX, JSON.stringify(txs));
 }
 
-function loadPendingMutations(): Array<Record<string, unknown>> {
+interface QueuedOwnerMutation {
+  ownerPin: string;
+  body: Record<string, unknown>;
+}
+
+function loadPendingMutations(): QueuedOwnerMutation[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.PENDING_MUTATIONS);
     if (!raw) return [];
@@ -168,13 +182,13 @@ function loadPendingMutations(): Array<Record<string, unknown>> {
   }
 }
 
-function savePendingMutations(items: Array<Record<string, unknown>>): void {
+function savePendingMutations(items: QueuedOwnerMutation[]): void {
   localStorage.setItem(STORAGE_KEYS.PENDING_MUTATIONS, JSON.stringify(items));
 }
 
-function enqueuePendingMutation(payload: Record<string, unknown>): void {
+function enqueuePendingMutation(ownerPin: string, body: Record<string, unknown>): void {
   const existing = loadPendingMutations();
-  existing.push(payload);
+  existing.push({ ownerPin, body });
   savePendingMutations(existing);
 }
 
@@ -193,59 +207,91 @@ export function saveLocalSettings(settings: StoreSettings): void {
   broadcastLocalSync('settings');
 }
 
-async function gasGet<T>(url: string, action: string): Promise<T> {
-  const separator = url.includes('?') ? '&' : '?';
-  const endpoint = `${url}${separator}action=${encodeURIComponent(action)}&_t=${Date.now()}`;
-  const response = await fetch(endpoint, {
-    method: 'GET',
-    redirect: 'follow',
-    cache: 'no-store',
-  });
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status}: Gagal menghubungi Google Apps Script.`);
+export function persistSnapshotLocally(snap: ServerSnapshot): void {
+  saveGasUrl(snap.gasUrl || '');
+  saveLocalMenu(Array.isArray(snap.menu) ? snap.menu : []);
+  saveLocalPromo(Array.isArray(snap.promo) ? snap.promo : []);
+  saveLocalTransactions(Array.isArray(snap.transaksi) ? snap.transaksi : []);
+  saveLocalSettings({ ...DEFAULT_STORE_SETTINGS, ...(snap.pengaturan || {}) });
+  if (snap.lastSync) {
+    saveLastSyncTime(snap.lastSync);
   }
-  const json = await response.json();
-  if (json.status === 'error') {
-    throw new Error(json.message || 'Terjadi kesalahan pada Google Apps Script.');
-  }
-  return json as T;
 }
 
-async function gasPost<T>(url: string, payload: Record<string, unknown>): Promise<T> {
-  // Using text/plain avoids CORS preflight (OPTIONS) which GAS Web Apps do not support
-  const response = await fetch(url, {
-    method: 'POST',
-    redirect: 'follow',
-    headers: {
-      'Content-Type': 'text/plain;charset=utf-8',
-    },
-    body: JSON.stringify(payload),
-  });
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status}: Gagal mengirim data ke Google Sheets.`);
+export function subscribeServerStream(
+  onSnapshot: (snap: ServerSnapshot) => void
+): () => void {
+  if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
+    return () => {};
   }
-  const json = await response.json();
-  if (json.status === 'error') {
-    throw new Error(json.message || 'Terjadi kesalahan saat menyimpan ke Google Sheets.');
-  }
-  return json as T;
+
+  let es: EventSource | null = null;
+  let closed = false;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const connect = () => {
+    if (closed) return;
+    es = new EventSource('/api/sync/stream');
+    es.addEventListener('state', (evt) => {
+      try {
+        const snap = JSON.parse((evt as MessageEvent).data) as ServerSnapshot;
+        onSnapshot(snap);
+      } catch {
+        // Ignore malformed frame
+      }
+    });
+    es.onerror = () => {
+      if (es) {
+        es.close();
+        es = null;
+      }
+      if (!closed && !retryTimer) {
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          connect();
+        }, 2500);
+      }
+    };
+  };
+
+  connect();
+
+  return () => {
+    closed = true;
+    if (retryTimer) clearTimeout(retryTimer);
+    if (es) es.close();
+  };
 }
 
-export async function testAndSyncAll(customUrl?: string): Promise<{
-  bundle: SyncedBundle;
-  syncedPendingCount: number;
-}> {
-  const url = (customUrl ?? getSavedGasUrl()).trim();
-  if (!url) {
-    throw new Error('URL Google Apps Script Web App belum diisi.');
+export async function fetchServerState(): Promise<ServerSnapshot> {
+  const res = await fetch('/api/pos/state', { cache: 'no-store' });
+  const json = (await res.json()) as { status: string; data?: ServerSnapshot; message?: string };
+  if (!res.ok || json.status === 'error' || !json.data) {
+    throw new Error(json.message || 'Gagal memuat data dari server.');
   }
+  return json.data;
+}
 
-  // 1. Flush any queued owner menu/promo/settings mutations BEFORE reading Sheets
+export async function flushOfflineQueues(): Promise<number> {
+  let flushedCount = 0;
+
   const pendingMutations = loadPendingMutations();
-  const remainingMutations: Array<Record<string, unknown>> = [];
+  const remainingMutations: QueuedOwnerMutation[] = [];
   for (let i = 0; i < pendingMutations.length; i++) {
+    const item = pendingMutations[i];
     try {
-      await gasPost(url, pendingMutations[i]);
+      const res = await fetch('/api/pos/action', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Owner-Pin': item.ownerPin,
+        },
+        body: JSON.stringify(item.body),
+      });
+      if (!res.ok && res.status >= 500) {
+        remainingMutations.push(...pendingMutations.slice(i));
+        break;
+      }
     } catch {
       remainingMutations.push(...pendingMutations.slice(i));
       break;
@@ -253,152 +299,231 @@ export async function testAndSyncAll(customUrl?: string): Promise<{
   }
   savePendingMutations(remainingMutations);
 
-  // 2. Flush any pending offline transactions to Google Sheets
-  const pending = loadPendingTransactions();
-  let syncedPendingCount = 0;
-  const remainingPending: TransactionRecord[] = [];
-
-  for (const tx of pending) {
+  const pendingTxs = loadPendingTransactions();
+  const remainingTxs: TransactionRecord[] = [];
+  for (const tx of pendingTxs) {
     try {
       const cleanTx = { ...tx };
       delete cleanTx.syncPending;
       delete cleanTx.itemsSnapshot;
       delete cleanTx.promoDiscountAmount;
       delete cleanTx.manualDiscountAmount;
-      await gasPost(url, { action: 'addTransaction', transaction: cleanTx });
-      syncedPendingCount += 1;
+      const res = await fetch('/api/pos/transaction', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ transaction: cleanTx }),
+      });
+      if (!res.ok) {
+        remainingTxs.push(tx);
+      } else {
+        flushedCount += 1;
+      }
     } catch {
-      remainingPending.push(tx);
+      remainingTxs.push(tx);
     }
   }
-  savePendingTransactions(remainingPending);
+  savePendingTransactions(remainingTxs);
 
-  // 3. Pull complete fresh state from Google Sheets
-  const res = await gasGet<{ status: string; data: SyncedBundle }>(url, 'getAll');
-  const remoteMenu = Array.isArray(res.data.menu) ? res.data.menu : [];
-  const remotePromo = Array.isArray(res.data.promo) ? res.data.promo : [];
-  const remoteSettings: StoreSettings = {
-    ...DEFAULT_STORE_SETTINGS,
-    ...(res.data.pengaturan || {}),
+  return flushedCount;
+}
+
+export async function serverVerifyOwnerPin(
+  pin: string,
+  localFallbackPin: string
+): Promise<{ ok: boolean; message?: string }> {
+  try {
+    const res = await fetch('/api/pos/verify-pin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin }),
+    });
+    const json = (await res.json()) as { status: string; message?: string };
+    if (res.ok && json.status === 'ok') {
+      return { ok: true };
+    }
+    return { ok: false, message: json.message || 'PIN Owner salah.' };
+  } catch {
+    const target = (localFallbackPin || '1234').trim();
+    return pin.trim() === target
+      ? { ok: true }
+      : { ok: false, message: 'PIN Owner salah. Default PIN adalah 1234.' };
+  }
+}
+
+export async function serverSyncAll(options?: {
+  gasUrl?: string;
+  ownerPin?: string;
+}): Promise<{
+  snapshot: ServerSnapshot;
+  syncedPendingCount: number;
+}> {
+  const localFlushed = await flushOfflineQueues();
+
+  if (options?.gasUrl !== undefined && options?.ownerPin) {
+    const res = await fetch('/api/pos/action', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Owner-Pin': options.ownerPin,
+      },
+      body: JSON.stringify({
+        action: 'testAndSync',
+        gasUrl: options.gasUrl.trim(),
+      }),
+    });
+    const json = (await res.json()) as {
+      status: string;
+      message?: string;
+      syncedPendingCount?: number;
+      data?: ServerSnapshot;
+    };
+    if (!res.ok || json.status === 'error' || !json.data) {
+      throw new Error(json.message || 'Gagal menghubungi Web App URL.');
+    }
+    persistSnapshotLocally(json.data);
+    return {
+      snapshot: json.data,
+      syncedPendingCount: (json.syncedPendingCount || 0) + localFlushed,
+    };
+  }
+
+  const res = await fetch('/api/pos/sync', { method: 'POST' });
+  const json = (await res.json()) as {
+    status: string;
+    message?: string;
+    syncedPendingCount?: number;
+    data?: ServerSnapshot;
   };
-
-  // Merge remote transactions with any remaining unsynced local ones
-  const remoteTx = res.data.transaksi || [];
-  const mergedTx = [
-    ...remainingPending.map((t) => ({ ...t, syncPending: true })),
-    ...remoteTx,
-  ].filter((t, idx, arr) => arr.findIndex((x) => x.No_Invoice === t.No_Invoice) === idx);
-
-  saveLocalMenu(remoteMenu);
-  saveLocalPromo(remotePromo);
-  saveLocalTransactions(mergedTx);
-  saveLocalSettings(remoteSettings);
-  localStorage.setItem(STORAGE_KEYS.LAST_SYNC, new Date().toISOString());
-
+  if (!res.ok || json.status === 'error' || !json.data) {
+    throw new Error(json.message || 'Gagal menyinkronkan Google Sheets.');
+  }
+  persistSnapshotLocally(json.data);
   return {
-    bundle: {
-      menu: remoteMenu,
-      promo: remotePromo,
-      transaksi: mergedTx,
-      pengaturan: remoteSettings,
-    },
-    syncedPendingCount,
+    snapshot: json.data,
+    syncedPendingCount: (json.syncedPendingCount || 0) + localFlushed,
   };
 }
 
-export async function apiSaveMenu(item: MenuItem): Promise<{ item: MenuItem; synced: boolean }> {
-  const url = getSavedGasUrl();
-  const payload = { action: 'saveMenu', item };
-  if (!url) {
-    return { item, synced: false };
-  }
+async function sendOwnerAction(
+  ownerPin: string,
+  body: Record<string, unknown>
+): Promise<{ synced: boolean; data?: ServerSnapshot }> {
   try {
-    const res = await gasPost<{ status: string; item: MenuItem }>(url, payload);
-    return { item: res.item || item, synced: true };
-  } catch {
-    enqueuePendingMutation(payload);
-    return { item, synced: false };
+    const res = await fetch('/api/pos/action', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Owner-Pin': ownerPin,
+      },
+      body: JSON.stringify(body),
+    });
+    const json = (await res.json()) as {
+      status: string;
+      synced?: boolean;
+      message?: string;
+      data?: ServerSnapshot;
+    };
+    if (!res.ok || json.status === 'error') {
+      throw new Error(json.message || 'Aksi ditolak server.');
+    }
+    if (json.data) {
+      persistSnapshotLocally(json.data);
+    }
+    return { synced: true, data: json.data };
+  } catch (err) {
+    // Only queue locally on network/offline failure; propagate validation/PIN errors
+    if (err instanceof TypeError) {
+      enqueuePendingMutation(ownerPin, body);
+      return { synced: false };
+    }
+    throw err;
   }
+}
+
+export async function apiSaveMenu(
+  item: MenuItem,
+  ownerPin: string
+): Promise<{ synced: boolean }> {
+  const res = await sendOwnerAction(ownerPin, { action: 'saveMenu', item });
+  return { synced: res.synced };
 }
 
 export async function apiToggleMenuStatus(
   id: string,
-  status: MenuStatus
+  status: MenuStatus,
+  ownerPin: string
 ): Promise<{ synced: boolean }> {
-  const url = getSavedGasUrl();
-  const payload = { action: 'toggleMenuStatus', id, status };
-  if (!url) return { synced: false };
-  try {
-    await gasPost(url, payload);
-    return { synced: true };
-  } catch {
-    enqueuePendingMutation(payload);
-    return { synced: false };
-  }
+  const res = await sendOwnerAction(ownerPin, {
+    action: 'toggleMenuStatus',
+    id,
+    status,
+  });
+  return { synced: res.synced };
 }
 
-export async function apiDeleteMenu(id: string): Promise<{ synced: boolean }> {
-  const url = getSavedGasUrl();
-  const payload = { action: 'deleteMenu', id };
-  if (!url) return { synced: false };
-  try {
-    await gasPost(url, payload);
-    return { synced: true };
-  } catch {
-    enqueuePendingMutation(payload);
-    return { synced: false };
-  }
+export async function apiDeleteMenu(
+  id: string,
+  ownerPin: string
+): Promise<{ synced: boolean }> {
+  const res = await sendOwnerAction(ownerPin, { action: 'deleteMenu', id });
+  return { synced: res.synced };
 }
 
-export async function apiSavePromo(item: PromoItem): Promise<{ item: PromoItem; synced: boolean }> {
-  const url = getSavedGasUrl();
-  const payload = { action: 'savePromo', item };
-  if (!url) {
-    return { item, synced: false };
-  }
-  try {
-    const res = await gasPost<{ status: string; item: PromoItem }>(url, payload);
-    return { item: res.item || item, synced: true };
-  } catch {
-    enqueuePendingMutation(payload);
-    return { item, synced: false };
-  }
+export async function apiSavePromo(
+  item: PromoItem,
+  ownerPin: string
+): Promise<{ synced: boolean }> {
+  const res = await sendOwnerAction(ownerPin, { action: 'savePromo', item });
+  return { synced: res.synced };
 }
 
 export async function apiTogglePromoStatus(
   id: string,
-  status: PromoStatus
+  status: PromoStatus,
+  ownerPin: string
 ): Promise<{ synced: boolean }> {
-  const url = getSavedGasUrl();
-  const payload = { action: 'togglePromoStatus', id, status };
-  if (!url) return { synced: false };
-  try {
-    await gasPost(url, payload);
-    return { synced: true };
-  } catch {
-    enqueuePendingMutation(payload);
-    return { synced: false };
-  }
+  const res = await sendOwnerAction(ownerPin, {
+    action: 'togglePromoStatus',
+    id,
+    status,
+  });
+  return { synced: res.synced };
 }
 
-export async function apiDeletePromo(id: string): Promise<{ synced: boolean }> {
-  const url = getSavedGasUrl();
-  const payload = { action: 'deletePromo', id };
-  if (!url) return { synced: false };
-  try {
-    await gasPost(url, payload);
-    return { synced: true };
-  } catch {
-    enqueuePendingMutation(payload);
-    return { synced: false };
-  }
+export async function apiDeletePromo(
+  id: string,
+  ownerPin: string
+): Promise<{ synced: boolean }> {
+  const res = await sendOwnerAction(ownerPin, { action: 'deletePromo', id });
+  return { synced: res.synced };
+}
+
+export async function apiSaveSettings(
+  settings: StoreSettings,
+  ownerPin: string
+): Promise<{ synced: boolean }> {
+  const res = await sendOwnerAction(ownerPin, {
+    action: 'saveSettings',
+    settings,
+  });
+  return { synced: res.synced };
+}
+
+export async function apiSetGasUrl(
+  gasUrl: string,
+  ownerPin: string
+): Promise<{ synced: boolean }> {
+  const res = await sendOwnerAction(ownerPin, {
+    action: 'setGasUrl',
+    gasUrl: gasUrl.trim(),
+  });
+  return { synced: res.synced };
 }
 
 export async function apiAddTransaction(
   tx: TransactionRecord
-): Promise<{ synced: boolean }> {
-  const url = getSavedGasUrl();
-  const payloadTx = {
+): Promise<{ synced: boolean; data?: ServerSnapshot }> {
+  const cleanTx = {
     No_Invoice: tx.No_Invoice,
     Tanggal: tx.Tanggal,
     Jam: tx.Jam,
@@ -417,34 +542,27 @@ export async function apiAddTransaction(
     Kembalian: tx.Kembalian,
   };
 
-  if (!url) {
-    const pending = loadPendingTransactions();
-    savePendingTransactions([{ ...tx, syncPending: true }, ...pending]);
-    return { synced: false };
-  }
-
   try {
-    await gasPost(url, { action: 'addTransaction', transaction: payloadTx });
-    return { synced: true };
+    const res = await fetch('/api/pos/transaction', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ transaction: cleanTx }),
+    });
+    const json = (await res.json()) as {
+      status: string;
+      synced?: boolean;
+      data?: ServerSnapshot;
+    };
+    if (!res.ok || json.status === 'error') {
+      throw new Error('Server gagal menyimpan transaksi.');
+    }
+    if (json.data) {
+      persistSnapshotLocally(json.data);
+    }
+    return { synced: true, data: json.data };
   } catch {
     const pending = loadPendingTransactions();
     savePendingTransactions([{ ...tx, syncPending: true }, ...pending]);
-    return { synced: false };
-  }
-}
-
-export async function apiSaveSettings(
-  settings: StoreSettings
-): Promise<{ synced: boolean }> {
-  saveLocalSettings(settings);
-  const url = getSavedGasUrl();
-  const payload = { action: 'saveSettings', settings };
-  if (!url) return { synced: false };
-  try {
-    await gasPost(url, payload);
-    return { synced: true };
-  } catch {
-    enqueuePendingMutation(payload);
     return { synced: false };
   }
 }

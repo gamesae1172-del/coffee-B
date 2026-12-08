@@ -16,8 +16,6 @@ import {
   Printer,
   StickyNote,
   RefreshCw,
-  LogOut,
-  Mail,
 } from 'lucide-react';
 import {
   CartItem,
@@ -41,22 +39,13 @@ import {
   getWIBDateParts,
 } from '../utils/formatters';
 
-interface AuthUserInfo {
-  uid: string;
-  email: string;
-  displayName: string;
-  photoURL?: string;
-}
-
 interface CashierPOSProps {
   menu: MenuItem[];
   promos: PromoItem[];
   settings: StoreSettings;
-  authUser: AuthUserInfo;
   cashierSession: CashierSession | null;
   onStartSession: (session: CashierSession) => void;
   onClearSession: () => void;
-  onSwitchGmailAccount: () => void;
   onSubmitTransaction: (tx: TransactionRecord) => Promise<void>;
   isSyncing: boolean;
   onRefreshData: () => void;
@@ -68,25 +57,17 @@ const QUICK_CASH = [20000, 50000, 100000];
 export const CashierPOS: React.FC<CashierPOSProps> = ({
   menu,
   promos,
-  authUser,
   cashierSession,
   onStartSession,
   onClearSession,
-  onSwitchGmailAccount,
   onSubmitTransaction,
   isSyncing,
   onRefreshData,
 }) => {
   // Shift login form state
   const [shiftInput, setShiftInput] = useState<ShiftName>(() => getSuggestedShift());
-  const [cashierNameInput, setCashierNameInput] = useState(
-    () => authUser.displayName || authUser.email.split('@')[0] || ''
-  );
+  const [cashierNameInput, setCashierNameInput] = useState('');
   const [sessionError, setSessionError] = useState('');
-
-  useEffect(() => {
-    setCashierNameInput(authUser.displayName || authUser.email.split('@')[0] || '');
-  }, [authUser.uid, authUser.displayName, authUser.email]);
 
   // Catalog filter state
   const [selectedCategory, setSelectedCategory] = useState<'Semua' | MenuCategory>('Semua');
@@ -209,9 +190,6 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
     }
     setSessionError('');
     onStartSession({
-      uid: authUser.uid,
-      email: authUser.email,
-      photoURL: authUser.photoURL,
       cashierName: trimmed,
       shift: shiftInput,
       startedAt: new Date().toISOString(),
@@ -378,40 +356,7 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
             </div>
           </div>
 
-          <div className="mt-4 p-3.5 rounded-xl bg-[#F7F1E5]/75 border border-[#E4D8C5] flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              {authUser.photoURL ? (
-                <img
-                  src={authUser.photoURL}
-                  alt={authUser.displayName}
-                  referrerPolicy="no-referrer"
-                  className="w-9 h-9 rounded-full object-cover border border-[#E4D8C5] shrink-0"
-                />
-              ) : (
-                <div className="w-9 h-9 rounded-full bg-[#2C1E16] text-[#F7F1E5] flex items-center justify-center shrink-0">
-                  <Mail className="w-4 h-4" />
-                </div>
-              )}
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-[#2C1E16] truncate">
-                  {authUser.displayName || 'Kasir Coffee B'}
-                </div>
-                <div className="text-[11px] font-mono text-[#6E5647] truncate">
-                  {authUser.email}
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onSwitchGmailAccount}
-              className="px-2.5 py-1.5 rounded-lg border border-[#E4D8C5] bg-white hover:bg-[#EFE7D8] text-[11px] font-semibold text-[#2C1E16] shrink-0 cursor-pointer flex items-center gap-1"
-            >
-              <LogOut className="w-3 h-3" />
-              <span>Ganti Gmail</span>
-            </button>
-          </div>
-
-          <form onSubmit={handleStartSession} className="mt-5 space-y-5">
+          <form onSubmit={handleStartSession} className="mt-6 space-y-5">
             <div>
               <label className="block text-sm font-semibold text-[#2C1E16] mb-2">
                 Pilih Shift Aktif
@@ -497,10 +442,6 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
               <span aria-hidden="true" className="text-[#6E5647]">
                 ·
               </span>
-              <span className="text-xs font-mono text-[#6E5647]">{cashierSession.email}</span>
-              <span aria-hidden="true" className="text-[#6E5647]">
-                ·
-              </span>
               <span className="text-[#6E5647] tabular-nums">{cashierSession.shift}</span>
             </div>
             <div className="flex items-center gap-2">
@@ -518,14 +459,7 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
                 onClick={onClearSession}
                 className="px-3 py-1.5 rounded-lg border border-[#E4D8C5] text-xs font-medium text-[#6E5647] hover:text-[#2C1E16] hover:bg-[#F7F1E5] transition-colors cursor-pointer whitespace-nowrap"
               >
-                Ganti Shift
-              </button>
-              <button
-                type="button"
-                onClick={onSwitchGmailAccount}
-                className="px-3 py-1.5 rounded-lg border border-[#E4D8C5] text-xs font-medium text-[#6E5647] hover:text-red-700 hover:bg-red-50 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                Ganti Gmail
+                Ganti Shift / Kasir
               </button>
             </div>
           </div>

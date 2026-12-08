@@ -1,90 +1,44 @@
 import React, { useState } from 'react';
-import { Lock, KeyRound, ShieldAlert, LogIn } from 'lucide-react';
-import { signInWithGoogle } from '../firebase';
+import { Lock, KeyRound } from 'lucide-react';
+import { serverVerifyOwnerPin } from '../services/sheetsApi';
 
 interface OwnerPinGateProps {
   expectedPin: string;
   sectionLabel: string;
-  isOwnerAccount: boolean;
-  currentEmail: string;
-  onUnlock: () => void;
+  onUnlock: (verifiedPin: string) => void;
 }
 
 export const OwnerPinGate: React.FC<OwnerPinGateProps> = ({
   expectedPin,
   sectionLabel,
-  isOwnerAccount,
-  currentEmail,
   onUnlock,
 }) => {
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
-  const [switching, setSwitching] = useState(false);
+  const [isChecking, setIsChecking] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const targetPin = (expectedPin || '1234').trim();
-    if (pin.trim() === targetPin) {
-      setError('');
-      onUnlock();
-    } else {
-      setError('PIN Owner salah. Default PIN adalah 1234.');
-      setPin('');
+    const enteredPin = pin.trim();
+    if (!enteredPin) {
+      setError('Masukkan PIN Owner terlebih dahulu.');
+      return;
     }
-  };
 
-  const handleSwitchAccount = async () => {
-    setSwitching(true);
+    setIsChecking(true);
+    setError('');
     try {
-      await signInWithGoogle();
-    } catch {
-      // Ignore user cancellation
+      const result = await serverVerifyOwnerPin(enteredPin, expectedPin);
+      if (result.ok) {
+        onUnlock(enteredPin);
+      } else {
+        setError(result.message || 'PIN Owner salah. Default PIN adalah 1234.');
+        setPin('');
+      }
     } finally {
-      setSwitching(false);
+      setIsChecking(false);
     }
   };
-
-  if (!isOwnerAccount) {
-    return (
-      <div className="min-h-[65vh] flex items-center justify-center p-4">
-        <div className="w-full max-w-md bg-[#FFFDF9] border border-[#E4D8C5] rounded-2xl p-6 sm:p-8 shadow-sm space-y-4">
-          <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
-              <ShieldAlert className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="font-display text-xl font-bold text-[#2C1E16]">
-                Khusus Akun Owner
-              </h2>
-              <p className="text-xs text-[#6E5647]">
-                Halaman {sectionLabel} hanya dapat diubah oleh akun Gmail Owner.
-              </p>
-            </div>
-          </div>
-
-          <div className="p-3.5 rounded-xl bg-[#F7F1E5]/70 border border-[#E4D8C5] text-xs text-[#6E5647] space-y-1">
-            <div>
-              Akun aktif saat ini:{' '}
-              <strong className="text-[#2C1E16]">{currentEmail}</strong> (Kasir)
-            </div>
-            <div>
-              Silakan masuk dengan akun Gmail Owner atau minta Owner menambahkan email Anda di menu Pengaturan &gt; Daftar Akun Owner.
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={handleSwitchAccount}
-            disabled={switching}
-            className="w-full py-3 px-4 rounded-xl bg-[#2C1E16] hover:bg-[#3E2B20] text-[#F7F1E5] text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
-          >
-            <LogIn className="w-4 h-4 shrink-0" />
-            <span>{switching ? 'Memproses...' : 'Ganti ke Akun Gmail Owner'}</span>
-          </button>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="min-h-[65vh] flex items-center justify-center p-4">
@@ -135,9 +89,10 @@ export const OwnerPinGate: React.FC<OwnerPinGateProps> = ({
 
           <button
             type="submit"
-            className="w-full py-3 px-4 rounded-xl bg-[#2C1E16] hover:bg-[#3E2B20] text-[#F7F1E5] text-sm font-semibold transition-colors cursor-pointer"
+            disabled={isChecking}
+            className="w-full py-3 px-4 rounded-xl bg-[#2C1E16] hover:bg-[#3E2B20] text-[#F7F1E5] text-sm font-semibold transition-colors cursor-pointer disabled:opacity-60"
           >
-            Buka Akses Owner
+            {isChecking ? 'Memeriksa PIN...' : 'Buka Akses Owner'}
           </button>
         </form>
       </div>
