@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Search,
   Plus,
@@ -86,6 +86,7 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
   const [cashPaidInput, setCashPaidInput] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [checkoutError, setCheckoutError] = useState('');
+  const [cartSyncNotice, setCartSyncNotice] = useState('');
 
   const activePromos = useMemo(
     () => promos.filter((p) => p.Status_Aktif === 'Aktif'),
@@ -96,6 +97,50 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
     () => activePromos.find((p) => p.ID_Promo === selectedPromoId) || null,
     [activePromos, selectedPromoId]
   );
+
+  // Reconcile cart items and selected promo whenever live menu/promos update
+  useEffect(() => {
+    const menuMap = new Map<string, MenuItem>(menu.map((m) => [m.ID_Menu, m]));
+    setCart((prev) => {
+      if (prev.length === 0) return prev;
+      const removedNames: string[] = [];
+      let changed = false;
+      const nextCart: CartItem[] = [];
+
+      for (const item of prev) {
+        const live = menuMap.get(item.menu.ID_Menu);
+        if (!live || live.Status_Aktif === 'Habis') {
+          removedNames.push(item.menu.Nama_Menu);
+          changed = true;
+          continue;
+        }
+        if (
+          live.Nama_Menu !== item.menu.Nama_Menu ||
+          live.Harga !== item.menu.Harga ||
+          live.Kategori !== item.menu.Kategori
+        ) {
+          changed = true;
+          nextCart.push({ ...item, menu: live });
+        } else {
+          nextCart.push(item);
+        }
+      }
+
+      if (removedNames.length > 0) {
+        setCartSyncNotice(
+          `Menu ${removedNames.join(', ')} dihapus atau habis oleh Owner dan otomatis dikeluarkan dari keranjang.`
+        );
+      }
+
+      return changed ? nextCart : prev;
+    });
+  }, [menu]);
+
+  useEffect(() => {
+    if (selectedPromoId && !activePromos.some((p) => p.ID_Promo === selectedPromoId)) {
+      setSelectedPromoId('');
+    }
+  }, [activePromos, selectedPromoId]);
 
   const filteredMenu = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -571,6 +616,18 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
 
         {/* Cart Items */}
         <div className="flex-1 overflow-y-auto p-4 space-y-3 min-h-[180px]">
+          {cartSyncNotice && (
+            <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 flex items-start justify-between gap-2">
+              <span>{cartSyncNotice}</span>
+              <button
+                type="button"
+                onClick={() => setCartSyncNotice('')}
+                className="text-amber-900 font-semibold hover:underline shrink-0 cursor-pointer"
+              >
+                Tutup
+              </button>
+            </div>
+          )}
           {cart.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center py-8 text-[#6E5647]">
               <Coffee className="w-7 h-7 text-[#B07D4F]/70 mb-2" />

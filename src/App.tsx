@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Store,
   SlidersHorizontal,
@@ -37,6 +37,7 @@ import {
   saveLocalMenu,
   saveLocalPromo,
   saveLocalTransactions,
+  subscribeCrossTabSync,
   testAndSyncAll,
 } from './services/sheetsApi';
 import { BrandLogo } from './components/BrandLogo';
@@ -50,6 +51,7 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
 const CASHIER_SESSION_KEY = 'coffeeb_cashier_session';
+const AUTO_SYNC_INTERVAL_MS = 8000;
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('pos');
@@ -72,6 +74,10 @@ export default function App() {
   const [receiptTransaction, setReceiptTransaction] =
     useState<TransactionRecord | null>(null);
 
+  const isSyncingRef = useRef(false);
+  const activeMutationsRef = useRef(0);
+  const mutationGuardUntilRef = useRef(0);
+
   const [cashierSession, setCashierSession] = useState<CashierSession | null>(() => {
     try {
       const raw = sessionStorage.getItem(CASHIER_SESSION_KEY);
@@ -81,9 +87,71 @@ export default function App() {
     }
   });
 
+  const reloadFromLocalStorage = useCallback(() => {
+    setMenu(loadLocalMenu());
+    setPromos(loadLocalPromo());
+    setTransactions(loadLocalTransactions());
+    setSettings(loadLocalSettings());
+    setGasUrl(getSavedGasUrl());
+    setLastSync(getLastSyncTime());
+    setPendingCount(loadPendingTransactions().length);
+  }, []);
+
+  const syncFromSheets = useCallback(
+    async (urlOverride?: string, options?: { background?: boolean }) => {
+      const targetUrl = (urlOverride ?? getSavedGasUrl()).trim();
+      if (!targetUrl) {
+        if (options?.background) return null;
+        throw new Error('URL Web App Google Apps Script belum diisi.');
+      }
+
+      if (options?.background) {
+        if (
+          isSyncingRef.current ||
+          activeMutationsRef.current > 0 ||
+          Date.now() < mutationGuardUntilRef.current
+        ) {
+          return null;
+        }
+      }
+
+      isSyncingRef.current = true;
+      setIsSyncing(true);
+      try {
+        const { bundle, syncedPendingCount } = await testAndSyncAll(targetUrl);
+        // If an owner mutation started while we were fetching, skip overwriting local state
+        if (
+          options?.background &&
+          (activeMutationsRef.current > 0 || Date.now() < mutationGuardUntilRef.current)
+        ) {
+          return null;
+        }
+        setMenu(bundle.menu);
+        setPromos(bundle.promo);
+        setTransactions(bundle.transaksi);
+        setSettings(bundle.pengaturan);
+        setLastSync(getLastSyncTime());
+        setPendingCount(loadPendingTransactions().length);
+        return {
+          syncedPendingCount,
+          menuCount: bundle.menu.length,
+          promoCount: bundle.promo.length,
+          txCount: bundle.transaksi.length,
+        };
+      } finally {
+        isSyncingRef.current = false;
+        setIsSyncing(false);
+      }
+    },
+    []
+  );
+
   const handleStartCashierSession = (session: CashierSession) => {
     setCashierSession(session);
     sessionStorage.setItem(CASHIER_SESSION_KEY, JSON.stringify(session));
+    if (getSavedGasUrl()) {
+      syncFromSheets(undefined, { background: true }).catch(() => {});
+    }
   };
 
   const handleClearCashierSession = () => {
@@ -91,39 +159,54 @@ export default function App() {
     sessionStorage.removeItem(CASHIER_SESSION_KEY);
   };
 
-  const syncFromSheets = useCallback(async (urlOverride?: string) => {
-    const targetUrl = (urlOverride ?? getSavedGasUrl()).trim();
-    if (!targetUrl) {
-      throw new Error('URL Web App Google Apps Script belum diisi.');
-    }
-    setIsSyncing(true);
-    try {
-      const { bundle, syncedPendingCount } = await testAndSyncAll(targetUrl);
-      setMenu(bundle.menu);
-      setPromos(bundle.promo);
-      setTransactions(bundle.transaksi);
-      setSettings(bundle.pengaturan);
-      setLastSync(getLastSyncTime());
-      setPendingCount(loadPendingTransactions().length);
-      return {
-        syncedPendingCount,
-        menuCount: bundle.menu.length,
-        promoCount: bundle.promo.length,
-        txCount: bundle.transaksi.length,
-      };
-    } finally {
-      setIsSyncing(false);
-    }
-  }, []);
-
-  // Auto-sync silently on first mount if a GAS URL is already saved
+  // Auto-sync on mount, window focus, visibility change, and periodic 8s polling
   useEffect(() => {
+    const triggerBackgroundSync = () => {
+      if (getSavedGasUrl() && document.visibilityState === 'visible') {
+        syncFromSheets(undefined, { background: true }).catch(() => {});
+      }
+    };
+
     if (getSavedGasUrl()) {
-      syncFromSheets().catch(() => {
-        // Keep local fallback silently when offline
-      });
+      syncFromSheets(undefined, { background: true }).catch(() => {});
     }
-  }, [syncFromSheets]);
+
+    const intervalId = window.setInterval(triggerBackgroundSync, AUTO_SYNC_INTERVAL_MS);
+    const handleFocus = () => triggerBackgroundSync();
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        triggerBackgroundSync();
+      }
+    };
+
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    // Cross-tab instant sync on the same browser (BroadcastChannel + storage event)
+    const unsubscribeCrossTab = subscribeCrossTabSync(() => {
+      if (activeMutationsRef.current === 0) {
+        reloadFromLocalStorage();
+      }
+    });
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      unsubscribeCrossTab();
+    };
+  }, [syncFromSheets, reloadFromLocalStorage]);
+
+  const withMutationGuard = async <T,>(fn: () => Promise<T>): Promise<T> => {
+    activeMutationsRef.current += 1;
+    mutationGuardUntilRef.current = Date.now() + 4000;
+    try {
+      return await fn();
+    } finally {
+      activeMutationsRef.current = Math.max(0, activeMutationsRef.current - 1);
+      mutationGuardUntilRef.current = Date.now() + 2500;
+    }
+  };
 
   // Cashier Transaction Submission (Add-Only)
   const handleSubmitTransaction = async (tx: TransactionRecord) => {
@@ -138,72 +221,84 @@ export default function App() {
 
   // Owner Menu Actions
   const handleSaveMenu = async (item: MenuItem) => {
-    const res = await apiSaveMenu(item);
-    const saved = res.item;
-    setMenu((prev) => {
-      const exists = prev.some((m) => m.ID_Menu === saved.ID_Menu);
-      const next = exists
-        ? prev.map((m) => (m.ID_Menu === saved.ID_Menu ? saved : m))
-        : [...prev, saved];
-      saveLocalMenu(next);
-      return next;
+    return withMutationGuard(async () => {
+      const res = await apiSaveMenu(item);
+      const saved = res.item;
+      setMenu((prev) => {
+        const exists = prev.some((m) => m.ID_Menu === saved.ID_Menu);
+        const next = exists
+          ? prev.map((m) => (m.ID_Menu === saved.ID_Menu ? saved : m))
+          : [...prev, saved];
+        saveLocalMenu(next);
+        return next;
+      });
+      return { synced: res.synced };
     });
-    return { synced: res.synced };
   };
 
   const handleToggleMenuStatus = async (id: string, nextStatus: MenuStatus) => {
-    setMenu((prev) => {
-      const next = prev.map((m) =>
-        m.ID_Menu === id ? { ...m, Status_Aktif: nextStatus } : m
-      );
-      saveLocalMenu(next);
-      return next;
+    return withMutationGuard(async () => {
+      setMenu((prev) => {
+        const next = prev.map((m) =>
+          m.ID_Menu === id ? { ...m, Status_Aktif: nextStatus } : m
+        );
+        saveLocalMenu(next);
+        return next;
+      });
+      return apiToggleMenuStatus(id, nextStatus);
     });
-    return apiToggleMenuStatus(id, nextStatus);
   };
 
   const handleDeleteMenu = async (id: string) => {
-    setMenu((prev) => {
-      const next = prev.filter((m) => m.ID_Menu !== id);
-      saveLocalMenu(next);
-      return next;
+    return withMutationGuard(async () => {
+      setMenu((prev) => {
+        const next = prev.filter((m) => m.ID_Menu !== id);
+        saveLocalMenu(next);
+        return next;
+      });
+      return apiDeleteMenu(id);
     });
-    return apiDeleteMenu(id);
   };
 
   // Owner Promo Actions
   const handleSavePromo = async (item: PromoItem) => {
-    const res = await apiSavePromo(item);
-    const saved = res.item;
-    setPromos((prev) => {
-      const exists = prev.some((p) => p.ID_Promo === saved.ID_Promo);
-      const next = exists
-        ? prev.map((p) => (p.ID_Promo === saved.ID_Promo ? saved : p))
-        : [...prev, saved];
-      saveLocalPromo(next);
-      return next;
+    return withMutationGuard(async () => {
+      const res = await apiSavePromo(item);
+      const saved = res.item;
+      setPromos((prev) => {
+        const exists = prev.some((p) => p.ID_Promo === saved.ID_Promo);
+        const next = exists
+          ? prev.map((p) => (p.ID_Promo === saved.ID_Promo ? saved : p))
+          : [...prev, saved];
+        saveLocalPromo(next);
+        return next;
+      });
+      return { synced: res.synced };
     });
-    return { synced: res.synced };
   };
 
   const handleTogglePromoStatus = async (id: string, nextStatus: PromoStatus) => {
-    setPromos((prev) => {
-      const next = prev.map((p) =>
-        p.ID_Promo === id ? { ...p, Status_Aktif: nextStatus } : p
-      );
-      saveLocalPromo(next);
-      return next;
+    return withMutationGuard(async () => {
+      setPromos((prev) => {
+        const next = prev.map((p) =>
+          p.ID_Promo === id ? { ...p, Status_Aktif: nextStatus } : p
+        );
+        saveLocalPromo(next);
+        return next;
+      });
+      return apiTogglePromoStatus(id, nextStatus);
     });
-    return apiTogglePromoStatus(id, nextStatus);
   };
 
   const handleDeletePromo = async (id: string) => {
-    setPromos((prev) => {
-      const next = prev.filter((p) => p.ID_Promo !== id);
-      saveLocalPromo(next);
-      return next;
+    return withMutationGuard(async () => {
+      setPromos((prev) => {
+        const next = prev.filter((p) => p.ID_Promo !== id);
+        saveLocalPromo(next);
+        return next;
+      });
+      return apiDeletePromo(id);
     });
-    return apiDeletePromo(id);
   };
 
   // Settings Actions
@@ -213,8 +308,10 @@ export default function App() {
   };
 
   const handleSaveSettings = async (nextSettings: StoreSettings) => {
-    setSettings(nextSettings);
-    return apiSaveSettings(nextSettings);
+    return withMutationGuard(async () => {
+      setSettings(nextSettings);
+      return apiSaveSettings(nextSettings);
+    });
   };
 
   const navItems: Array<{
@@ -237,6 +334,9 @@ export default function App() {
   const handleTabSelect = (id: AppTab) => {
     setActiveTab(id);
     setMobileNavOpen(false);
+    if (getSavedGasUrl()) {
+      syncFromSheets(undefined, { background: true }).catch(() => {});
+    }
   };
 
   return (
@@ -399,7 +499,13 @@ export default function App() {
                 pendingCount={pendingCount}
                 settings={settings}
                 onSaveGasUrl={handleSaveGasUrl}
-                onTestAndSync={syncFromSheets}
+                onTestAndSync={async (url) => {
+                  const res = await syncFromSheets(url);
+                  if (!res) {
+                    throw new Error('Sinkronisasi sedang berjalan, coba sesaat lagi.');
+                  }
+                  return res;
+                }}
                 onSaveSettings={handleSaveSettings}
                 onLockOwner={() => setIsOwnerUnlocked(false)}
               />

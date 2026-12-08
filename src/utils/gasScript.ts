@@ -147,46 +147,55 @@ function doPost(e) {
 
     if (action === 'setup') {
       setupSheet();
+      SpreadsheetApp.flush();
       return jsonResponse_({ status: 'ok', data: getAllData_() });
     }
 
     if (action === 'saveMenu') {
       const saved = upsertMenu_(payload.item || {});
+      SpreadsheetApp.flush();
       return jsonResponse_({ status: 'ok', item: saved });
     }
 
     if (action === 'toggleMenuStatus') {
       const updated = toggleMenuStatus_(payload.id, payload.status);
+      SpreadsheetApp.flush();
       return jsonResponse_({ status: 'ok', item: updated });
     }
 
     if (action === 'deleteMenu') {
       deleteById_(SHEET_NAMES.MENU, payload.id);
+      SpreadsheetApp.flush();
       return jsonResponse_({ status: 'ok', id: payload.id });
     }
 
     if (action === 'savePromo') {
       const saved = upsertPromo_(payload.item || {});
+      SpreadsheetApp.flush();
       return jsonResponse_({ status: 'ok', item: saved });
     }
 
     if (action === 'togglePromoStatus') {
       const updated = togglePromoStatus_(payload.id, payload.status);
+      SpreadsheetApp.flush();
       return jsonResponse_({ status: 'ok', item: updated });
     }
 
     if (action === 'deletePromo') {
       deleteById_(SHEET_NAMES.PROMO, payload.id);
+      SpreadsheetApp.flush();
       return jsonResponse_({ status: 'ok', id: payload.id });
     }
 
     if (action === 'addTransaction') {
       const tx = appendTransaction_(payload.transaction || {});
+      SpreadsheetApp.flush();
       return jsonResponse_({ status: 'ok', transaction: tx });
     }
 
     if (action === 'saveSettings') {
       saveSettings_(payload.settings || {});
+      SpreadsheetApp.flush();
       return jsonResponse_({ status: 'ok', settings: getSettingsMap_() });
     }
 
@@ -217,7 +226,7 @@ function readMenu_() {
   const values = sheet.getDataRange().getValues();
   if (values.length <= 1) return [];
   return values.slice(1).filter((r) => r[0] || r[1]).map((r) => ({
-    ID_Menu: String(r[0] || ''),
+    ID_Menu: String(r[0] || '').trim(),
     Nama_Menu: String(r[1] || ''),
     Kategori: String(r[2] || 'Coffee'),
     Harga: Number(r[3] || 0),
@@ -230,7 +239,7 @@ function readPromo_() {
   const values = sheet.getDataRange().getValues();
   if (values.length <= 1) return [];
   return values.slice(1).filter((r) => r[0] || r[1]).map((r) => ({
-    ID_Promo: String(r[0] || ''),
+    ID_Promo: String(r[0] || '').trim(),
     Kode_Promo: String(r[1] || ''),
     Nama_Promo: String(r[2] || ''),
     Tipe_Diskon: String(r[3] || 'Nominal'),
@@ -295,7 +304,7 @@ function getSettingsMap_() {
 function upsertMenu_(item) {
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAMES.MENU);
   const values = sheet.getDataRange().getValues();
-  const id = item.ID_Menu ? String(item.ID_Menu) : 'MNU-' + Utilities.getUuid().slice(0, 6).toUpperCase();
+  const id = item.ID_Menu ? String(item.ID_Menu).trim() : 'MNU-' + Utilities.getUuid().slice(0, 6).toUpperCase();
   const row = [
     id,
     String(item.Nama_Menu || ''),
@@ -305,7 +314,7 @@ function upsertMenu_(item) {
   ];
 
   for (let i = 1; i < values.length; i++) {
-    if (String(values[i][0]) === id) {
+    if (String(values[i][0] || '').trim() === id) {
       sheet.getRange(i + 1, 1, 1, row.length).setValues([row]);
       return { ID_Menu: row[0], Nama_Menu: row[1], Kategori: row[2], Harga: row[3], Status_Aktif: row[4] };
     }
@@ -318,12 +327,13 @@ function upsertMenu_(item) {
 function toggleMenuStatus_(id, status) {
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAMES.MENU);
   const values = sheet.getDataRange().getValues();
+  const targetId = String(id || '').trim();
   const nextStatus = status === 'Habis' ? 'Habis' : 'Aktif';
   for (let i = 1; i < values.length; i++) {
-    if (String(values[i][0]) === String(id)) {
+    if (String(values[i][0] || '').trim() === targetId) {
       sheet.getRange(i + 1, 5).setValue(nextStatus);
       return {
-        ID_Menu: String(values[i][0]),
+        ID_Menu: String(values[i][0]).trim(),
         Nama_Menu: String(values[i][1]),
         Kategori: String(values[i][2]),
         Harga: Number(values[i][3]),
@@ -337,7 +347,7 @@ function toggleMenuStatus_(id, status) {
 function upsertPromo_(item) {
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAMES.PROMO);
   const values = sheet.getDataRange().getValues();
-  const id = item.ID_Promo ? String(item.ID_Promo) : 'PRM-' + Utilities.getUuid().slice(0, 6).toUpperCase();
+  const id = item.ID_Promo ? String(item.ID_Promo).trim() : 'PRM-' + Utilities.getUuid().slice(0, 6).toUpperCase();
   const row = [
     id,
     String(item.Kode_Promo || '').toUpperCase(),
@@ -349,7 +359,7 @@ function upsertPromo_(item) {
   ];
 
   for (let i = 1; i < values.length; i++) {
-    if (String(values[i][0]) === id) {
+    if (String(values[i][0] || '').trim() === id) {
       sheet.getRange(i + 1, 1, 1, row.length).setValues([row]);
       return {
         ID_Promo: row[0],
@@ -378,12 +388,13 @@ function upsertPromo_(item) {
 function togglePromoStatus_(id, status) {
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAMES.PROMO);
   const values = sheet.getDataRange().getValues();
+  const targetId = String(id || '').trim();
   const nextStatus = status === 'Nonaktif' ? 'Nonaktif' : 'Aktif';
   for (let i = 1; i < values.length; i++) {
-    if (String(values[i][0]) === String(id)) {
+    if (String(values[i][0] || '').trim() === targetId) {
       sheet.getRange(i + 1, 7).setValue(nextStatus);
       return {
-        ID_Promo: String(values[i][0]),
+        ID_Promo: String(values[i][0]).trim(),
         Kode_Promo: String(values[i][1]),
         Nama_Promo: String(values[i][2]),
         Tipe_Diskon: String(values[i][3]),
@@ -399,8 +410,9 @@ function togglePromoStatus_(id, status) {
 function deleteById_(sheetName, id) {
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(sheetName);
   const values = sheet.getDataRange().getValues();
+  const targetId = String(id || '').trim();
   for (let i = values.length - 1; i >= 1; i--) {
-    if (String(values[i][0]) === String(id)) {
+    if (String(values[i][0] || '').trim() === targetId) {
       sheet.deleteRow(i + 1);
       return true;
     }
