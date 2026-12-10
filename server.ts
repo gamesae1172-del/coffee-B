@@ -403,6 +403,7 @@ function loadInitialState(): ServerState {
 
 let state: ServerState = loadInitialState();
 let lastMutationAt = 0;
+let lastSheetsPullAt = 0;
 let activeMutationCount = 0;
 let isSyncingSheets = false;
 
@@ -886,6 +887,7 @@ async function syncWithGoogleSheets(options?: {
     }
 
     const remote = await gasGetAll(targetUrl);
+    lastSheetsPullAt = Date.now();
     const nextSettings = normalizeSettings(remote.pengaturan || {}, state.pengaturan);
 
     const stillPending = state.transaksi.filter((t) => t.syncPending);
@@ -1027,17 +1029,43 @@ async function startServer(): Promise<void> {
     });
   });
 
-  app.get('/api/pos/state', (_req: Request, res: Response) => {
+  app.get('/api/pos/state', async (req: Request, res: Response) => {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    if (
+      forceRefresh &&
+      state.gasUrl &&
+      !hasPendingMasterSync(state.pendingMasterSync) &&
+      !isSyncingSheets &&
+      activeMutationCount === 0
+    ) {
+      await syncWithGoogleSheets({ broadcastIfChanged: true }).catch(() => {});
+    }
     res.json({ status: 'ok', data: getPublicState() });
   });
 
-  app.post('/api/pos/login', (req: Request, res: Response) => {
+  app.post('/api/pos/login', async (req: Request, res: Response) => {
     const body = (req.body || {}) as { accountId?: string; pin?: string };
     const accountId = body.accountId as AccountId;
     if (accountId !== 'owner' && accountId !== 'kasir1' && accountId !== 'kasir2') {
       res.status(400).json({ status: 'error', message: 'Akun tidak valid. Hanya tersedia 3 akun.' });
       return;
     }
+
+    const enteredPin = String(body.pin || '');
+    const cachedTarget = state.pengaturan.accounts[accountId];
+    const shouldRefreshFromSheets =
+      Boolean(state.gasUrl) &&
+      !hasPendingMasterSync(state.pendingMasterSync) &&
+      !isSyncingSheets &&
+      activeMutationCount === 0 &&
+      (!timingSafeMatch(cachedTarget.pin, enteredPin) ||
+        !cachedTarget.aktif ||
+        Date.now() - lastSheetsPullAt > 4000);
+
+    if (shouldRefreshFromSheets) {
+      await syncWithGoogleSheets({ broadcastIfChanged: true }).catch(() => {});
+    }
+
     const target = state.pengaturan.accounts[accountId];
     if (!target.aktif) {
       res.status(403).json({
@@ -1047,7 +1075,7 @@ async function startServer(): Promise<void> {
       });
       return;
     }
-    if (!timingSafeMatch(target.pin, String(body.pin || ''))) {
+    if (!timingSafeMatch(target.pin, enteredPin)) {
       res.status(401).json({
         status: 'error',
         initialized: state.initialized,
@@ -1056,6 +1084,54 @@ async function startServer(): Promise<void> {
       return;
     }
     res.json({ status: 'ok', account: target, data: getPublicState() });
+  });
+
+  // Connect & sync from Google Sheets (safe for fresh devices / HP login gate / ?gas= link)
+  app.post('/api/pos/connect-sheets', async (req: Request, res: Response) => {
+    try {
+      const rawUrl = String((req.body as { gasUrl?: string })?.gasUrl || '');
+      const validated = validateGasUrl(rawUrl);
+      if (!validated) {
+        res.status(400).json({ status: 'error', message: 'URL Google Apps Script belum diisi.' });
+        return;
+      }
+
+      if (hasPendingMasterSync(state.pendingMasterSync)) {
+        if (state.gasUrl && state.gasUrl !== validated) {
+          res.status(409).json({
+            status: 'error',
+            message: 'Masih ada perubahan Owner yang belum dikirim ke Google Sheets. Masuk sebagai Owner untuk menyinkronkan terlebih dahulu.',
+          });
+          return;
+        }
+        await syncWithGoogleSheets({
+          urlOverride: validated,
+          broadcastIfChanged: true,
+        });
+        res.json({ status: 'ok', data: getPublicState() });
+        return;
+      }
+
+      if (state.initialized && state.gasUrl && state.gasUrl !== validated) {
+        res.status(403).json({
+          status: 'error',
+          message: 'Perangkat server ini sudah terhubung ke URL Google Sheets lain. Gunakan Akun Owner untuk mengganti URL di Pengaturan.',
+        });
+        return;
+      }
+
+      await syncWithGoogleSheets({
+        urlOverride: validated,
+        broadcastIfChanged: true,
+        forcePullFromSheets: true,
+      });
+      res.json({ status: 'ok', data: getPublicState() });
+    } catch (err) {
+      res.status(502).json({
+        status: 'error',
+        message: err instanceof Error ? err.message : 'Gagal menghubungkan ke Google Sheets.',
+      });
+    }
   });
 
   // Auto-recover authoritative state from Google Sheets ONLY on an uninitialized fresh server
@@ -1213,6 +1289,7 @@ async function startServer(): Promise<void> {
         bumpVersionAndBroadcast();
 
         let synced = false;
+        let syncError = '';
         if (state.gasUrl) {
           try {
             await gasPost(state.gasUrl, { action: 'saveMenu', item });
@@ -1222,11 +1299,12 @@ async function startServer(): Promise<void> {
             state.lastSync = new Date().toISOString();
             synced = true;
             bumpVersionAndBroadcast();
-          } catch {
+          } catch (err) {
             synced = false;
+            syncError = err instanceof Error ? err.message : 'Gagal mengirim menu ke Google Sheets.';
           }
         }
-        res.json({ status: 'ok', synced, item, data: getPublicState() });
+        res.json({ status: 'ok', synced, syncError: syncError || undefined, item, data: getPublicState() });
         return;
       }
 
@@ -1240,6 +1318,7 @@ async function startServer(): Promise<void> {
         bumpVersionAndBroadcast();
 
         let synced = false;
+        let syncError = '';
         if (state.gasUrl) {
           try {
             await gasPost(state.gasUrl, { action: 'toggleMenuStatus', id, status: nextStatus });
@@ -1249,11 +1328,12 @@ async function startServer(): Promise<void> {
             state.lastSync = new Date().toISOString();
             synced = true;
             bumpVersionAndBroadcast();
-          } catch {
+          } catch (err) {
             synced = false;
+            syncError = err instanceof Error ? err.message : 'Gagal mengubah status menu di Google Sheets.';
           }
         }
-        res.json({ status: 'ok', synced, data: getPublicState() });
+        res.json({ status: 'ok', synced, syncError: syncError || undefined, data: getPublicState() });
         return;
       }
 
@@ -1264,6 +1344,7 @@ async function startServer(): Promise<void> {
         bumpVersionAndBroadcast();
 
         let synced = false;
+        let syncError = '';
         if (state.gasUrl) {
           try {
             await gasPost(state.gasUrl, { action: 'deleteMenu', id });
@@ -1273,11 +1354,12 @@ async function startServer(): Promise<void> {
             state.lastSync = new Date().toISOString();
             synced = true;
             bumpVersionAndBroadcast();
-          } catch {
+          } catch (err) {
             synced = false;
+            syncError = err instanceof Error ? err.message : 'Gagal menghapus menu di Google Sheets.';
           }
         }
-        res.json({ status: 'ok', synced, data: getPublicState() });
+        res.json({ status: 'ok', synced, syncError: syncError || undefined, data: getPublicState() });
         return;
       }
 
@@ -1293,6 +1375,7 @@ async function startServer(): Promise<void> {
         bumpVersionAndBroadcast();
 
         let synced = false;
+        let syncError = '';
         if (state.gasUrl) {
           try {
             await gasPost(state.gasUrl, { action: 'savePromo', item });
@@ -1302,11 +1385,12 @@ async function startServer(): Promise<void> {
             state.lastSync = new Date().toISOString();
             synced = true;
             bumpVersionAndBroadcast();
-          } catch {
+          } catch (err) {
             synced = false;
+            syncError = err instanceof Error ? err.message : 'Gagal mengirim promo ke Google Sheets.';
           }
         }
-        res.json({ status: 'ok', synced, item, data: getPublicState() });
+        res.json({ status: 'ok', synced, syncError: syncError || undefined, item, data: getPublicState() });
         return;
       }
 
@@ -1320,6 +1404,7 @@ async function startServer(): Promise<void> {
         bumpVersionAndBroadcast();
 
         let synced = false;
+        let syncError = '';
         if (state.gasUrl) {
           try {
             await gasPost(state.gasUrl, { action: 'togglePromoStatus', id, status: nextStatus });
@@ -1329,11 +1414,12 @@ async function startServer(): Promise<void> {
             state.lastSync = new Date().toISOString();
             synced = true;
             bumpVersionAndBroadcast();
-          } catch {
+          } catch (err) {
             synced = false;
+            syncError = err instanceof Error ? err.message : 'Gagal mengubah status promo di Google Sheets.';
           }
         }
-        res.json({ status: 'ok', synced, data: getPublicState() });
+        res.json({ status: 'ok', synced, syncError: syncError || undefined, data: getPublicState() });
         return;
       }
 
@@ -1344,6 +1430,7 @@ async function startServer(): Promise<void> {
         bumpVersionAndBroadcast();
 
         let synced = false;
+        let syncError = '';
         if (state.gasUrl) {
           try {
             await gasPost(state.gasUrl, { action: 'deletePromo', id });
@@ -1353,11 +1440,12 @@ async function startServer(): Promise<void> {
             state.lastSync = new Date().toISOString();
             synced = true;
             bumpVersionAndBroadcast();
-          } catch {
+          } catch (err) {
             synced = false;
+            syncError = err instanceof Error ? err.message : 'Gagal menghapus promo di Google Sheets.';
           }
         }
-        res.json({ status: 'ok', synced, data: getPublicState() });
+        res.json({ status: 'ok', synced, syncError: syncError || undefined, data: getPublicState() });
         return;
       }
 
@@ -1373,6 +1461,7 @@ async function startServer(): Promise<void> {
         bumpVersionAndBroadcast();
 
         let synced = false;
+        let syncError = '';
         if (state.gasUrl) {
           try {
             await gasPost(state.gasUrl, {
@@ -1383,11 +1472,12 @@ async function startServer(): Promise<void> {
             state.lastSync = new Date().toISOString();
             synced = true;
             bumpVersionAndBroadcast();
-          } catch {
+          } catch (err) {
             synced = false;
+            syncError = err instanceof Error ? err.message : 'Gagal mengirim pengaturan ke Google Sheets.';
           }
         }
-        res.json({ status: 'ok', synced, data: getPublicState() });
+        res.json({ status: 'ok', synced, syncError: syncError || undefined, data: getPublicState() });
         return;
       }
 
@@ -1403,6 +1493,7 @@ async function startServer(): Promise<void> {
         bumpVersionAndBroadcast();
 
         let synced = false;
+        let syncError = '';
         if (state.gasUrl) {
           try {
             await gasPost(state.gasUrl, {
@@ -1413,11 +1504,12 @@ async function startServer(): Promise<void> {
             state.lastSync = new Date().toISOString();
             synced = true;
             bumpVersionAndBroadcast();
-          } catch {
+          } catch (err) {
             synced = false;
+            syncError = err instanceof Error ? err.message : 'Gagal mengirim PIN/hak akses ke Google Sheets.';
           }
         }
-        res.json({ status: 'ok', synced, data: getPublicState() });
+        res.json({ status: 'ok', synced, syncError: syncError || undefined, data: getPublicState() });
         return;
       }
 

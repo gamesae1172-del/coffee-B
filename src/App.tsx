@@ -25,6 +25,7 @@ import {
 import {
   apiAddTransaction,
   apiBootstrapSheets,
+  apiConnectSheetsFromUrl,
   apiDeleteMenu,
   apiDeletePromo,
   apiForcePullFromSheets,
@@ -165,7 +166,7 @@ export default function App() {
   const refreshFromServer = useCallback(async () => {
     try {
       await flushOfflineQueues();
-      const snap = await fetchServerState();
+      const snap = await fetchServerState(true);
       applyServerSnapshot(snap);
       setStreamConnected(true);
     } catch {
@@ -175,11 +176,31 @@ export default function App() {
 
   // Real-time SSE sync across all connected devices & the 3 accounts
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const gasParam = params.get('gas')?.trim() || '';
+    if (gasParam) {
+      params.delete('gas');
+      const cleanQuery = params.toString();
+      const cleanUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', cleanUrl);
+      setIsSyncing(true);
+      apiConnectSheetsFromUrl(gasParam)
+        .then((snap) => {
+          applyServerSnapshot(snap);
+        })
+        .catch(() => {})
+        .finally(() => {
+          setIsSyncing(false);
+        });
+    }
+
     const unsubscribeStream = subscribeServerStream(
       applyServerSnapshot,
       (connected) => setStreamConnected(connected)
     );
-    refreshFromServer();
+    if (!gasParam) {
+      refreshFromServer();
+    }
 
     const unsubscribeCrossTab = subscribeCrossTabSync(() => {
       setMenu(loadLocalMenu());
@@ -335,13 +356,18 @@ export default function App() {
     try {
       const res = await apiSyncOwnerUpdates({ accountSession, ownerPinOverride });
       applyServerSnapshot(res.snapshot);
-      setSidebarSyncFeedback({
-        type: 'ok',
-        text: res.synced
-          ? 'Tersinkron ke Google Sheets & semua akun'
-          : 'Tersebar ke semua akun di server',
-      });
-      setTimeout(() => setSidebarSyncFeedback(null), 4000);
+      setSidebarSyncFeedback(
+        res.synced
+          ? {
+              type: 'ok',
+              text: 'Tersinkron ke Google Sheets & semua perangkat',
+            }
+          : {
+              type: 'err',
+              text: 'URL Google Sheets belum terhubung. Atur di menu Pengaturan agar HP ikut terupdate.',
+            }
+      );
+      setTimeout(() => setSidebarSyncFeedback(null), 5000);
       return { synced: res.synced };
     } catch (err) {
       setSidebarSyncFeedback({
@@ -354,6 +380,31 @@ export default function App() {
       setIsSyncing(false);
     }
   }, [accountSession, ownerPinOverride, applyServerSnapshot]);
+
+  const handleManualRefreshState = useCallback(async () => {
+    setIsSyncing(true);
+    try {
+      await flushOfflineQueues().catch(() => 0);
+      const snap = await fetchServerState(true);
+      applyServerSnapshot(snap);
+      setStreamConnected(true);
+    } finally {
+      setIsSyncing(false);
+    }
+  }, [applyServerSnapshot]);
+
+  const handleConnectSheets = useCallback(
+    async (urlToConnect: string) => {
+      setIsSyncing(true);
+      try {
+        const snap = await apiConnectSheetsFromUrl(urlToConnect);
+        applyServerSnapshot(snap);
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [applyServerSnapshot]
+  );
 
   const handleForcePullFromSheets = useCallback(
     async (urlToPull: string) => {
@@ -560,6 +611,11 @@ export default function App() {
     return (
       <AccountLoginGate
         settings={settings}
+        gasUrl={gasUrl}
+        lastSync={lastSync}
+        isSyncing={isSyncing}
+        onRefreshState={handleManualRefreshState}
+        onConnectSheets={handleConnectSheets}
         onLoginSuccess={handleLoginSuccess}
       />
     );

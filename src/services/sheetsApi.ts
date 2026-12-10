@@ -560,8 +560,9 @@ export function subscribeServerStream(
   };
 }
 
-export async function fetchServerState(): Promise<ServerSnapshot> {
-  const res = await fetch('/api/pos/state', { cache: 'no-store' });
+export async function fetchServerState(forceRefresh: boolean = false): Promise<ServerSnapshot> {
+  const url = forceRefresh ? '/api/pos/state?refresh=1' : '/api/pos/state';
+  const res = await fetch(url, { cache: 'no-store' });
   const json = await safeReadJsonResponse<{
     status: string;
     data?: ServerSnapshot;
@@ -679,13 +680,36 @@ export async function serverLoginAccount(
     }
     return { ok: false, message: json.message || 'PIN akun salah.' };
   } catch {
-    const target = localSettings.accounts[accountId];
+    const savedUrl = getSavedGasUrl().trim();
+    let effectiveSettings = localSettings;
+    let freshSnapshot: ServerSnapshot | undefined;
+    if (savedUrl && !hasLocalMasterEdits()) {
+      try {
+        const remote = await directGasGetAll(savedUrl);
+        effectiveSettings = remote.pengaturan;
+        freshSnapshot = {
+          version: Date.now(),
+          initialized: true,
+          gasUrl: savedUrl,
+          menu: remote.menu,
+          promo: remote.promo,
+          transaksi: remote.transaksi.map((t) => ({ ...t, syncPending: false })),
+          pengaturan: remote.pengaturan,
+          lastSync: new Date().toISOString(),
+          pendingMasterSyncCount: 0,
+        };
+        persistSnapshotLocally(freshSnapshot);
+      } catch {
+        // Fallback to localStorage if offline
+      }
+    }
+    const target = effectiveSettings.accounts[accountId];
     if (!target) return { ok: false, message: 'Akun tidak ditemukan.' };
     if (!target.aktif) {
       return { ok: false, message: `${target.label} sedang dinonaktifkan oleh Owner.` };
     }
     if (pin.trim() === target.pin.trim()) {
-      return { ok: true, account: target };
+      return { ok: true, account: target, snapshot: freshSnapshot };
     }
     return { ok: false, message: `PIN ${target.label} salah.` };
   }
@@ -864,7 +888,7 @@ export async function serverSyncAll(options?: {
 async function sendOwnerAction(
   auth: AuthHeadersContext,
   body: Record<string, unknown>
-): Promise<{ synced: boolean; data?: ServerSnapshot }> {
+): Promise<{ synced: boolean; syncError?: string; data?: ServerSnapshot }> {
   try {
     const res = await fetch('/api/pos/action', {
       method: 'POST',
@@ -874,6 +898,7 @@ async function sendOwnerAction(
     const json = await safeReadJsonResponse<{
       status: string;
       synced?: boolean;
+      syncError?: string;
       message?: string;
       data?: ServerSnapshot;
     }>(res);
@@ -893,9 +918,9 @@ async function sendOwnerAction(
       if (!isSynced) {
         setHasLocalMasterEdits(true);
       }
-      return { synced: isSynced, data: normalizedData };
+      return { synced: isSynced, syncError: json.syncError, data: normalizedData };
     }
-    return { synced: json.synced !== false };
+    return { synced: json.synced !== false, syncError: json.syncError };
   } catch (err) {
     if (err instanceof BackendUnavailableError) {
       const url = getSavedGasUrl();
@@ -928,6 +953,58 @@ async function sendOwnerAction(
       setHasLocalMasterEdits(true);
       enqueuePendingMutation(auth, body);
       return { synced: false };
+    }
+    throw err;
+  }
+}
+
+export async function apiConnectSheetsFromUrl(gasUrl: string): Promise<ServerSnapshot> {
+  const cleaned = gasUrl.trim();
+  if (!cleaned) {
+    throw new Error('URL Web App Google Apps Script belum diisi.');
+  }
+  saveGasUrl(cleaned);
+  try {
+    const res = await fetch('/api/pos/connect-sheets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ gasUrl: cleaned }),
+    });
+    const json = await safeReadJsonResponse<{
+      status: string;
+      message?: string;
+      data?: ServerSnapshot;
+    }>(res);
+    if (!res.ok || json.status === 'error' || !json.data) {
+      throw new Error(json.message || 'Gagal menghubungkan ke Google Sheets.');
+    }
+    const normalizedData: ServerSnapshot = {
+      ...json.data,
+      pengaturan: normalizeStoreSettings(
+        (json.data.pengaturan as unknown as Record<string, unknown>) || {},
+        DEFAULT_STORE_SETTINGS
+      ),
+    };
+    setHasLocalMasterEdits(false);
+    persistSnapshotLocally(normalizedData);
+    return normalizedData;
+  } catch (err) {
+    if (err instanceof BackendUnavailableError || err instanceof TypeError) {
+      const remote = await directGasGetAll(cleaned);
+      const snapshot: ServerSnapshot = {
+        version: Date.now(),
+        initialized: true,
+        gasUrl: cleaned,
+        menu: remote.menu,
+        promo: remote.promo,
+        transaksi: remote.transaksi.map((t) => ({ ...t, syncPending: false })),
+        pengaturan: remote.pengaturan,
+        lastSync: new Date().toISOString(),
+        pendingMasterSyncCount: 0,
+      };
+      setHasLocalMasterEdits(false);
+      persistSnapshotLocally(snapshot);
+      return snapshot;
     }
     throw err;
   }

@@ -1,11 +1,26 @@
-import React, { useState } from 'react';
-import { KeyRound, ShieldCheck, User, ArrowRight, Ban } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  KeyRound,
+  ShieldCheck,
+  User,
+  ArrowRight,
+  Ban,
+  RefreshCw,
+  Link2,
+  CheckCircle2,
+  AlertCircle,
+} from 'lucide-react';
 import { AccountId, AccountProfile, AuthAccountSession, StoreSettings } from '../types/pos';
 import { serverLoginAccount, ServerSnapshot } from '../services/sheetsApi';
 import { BrandLogo } from './BrandLogo';
 
 interface AccountLoginGateProps {
   settings: StoreSettings;
+  gasUrl: string;
+  lastSync: string;
+  isSyncing: boolean;
+  onRefreshState: () => Promise<void>;
+  onConnectSheets: (gasUrl: string) => Promise<void>;
   onLoginSuccess: (session: AuthAccountSession, snapshot?: ServerSnapshot) => void;
 }
 
@@ -13,12 +28,31 @@ const ACCOUNT_ORDER: AccountId[] = ['owner', 'kasir1', 'kasir2'];
 
 export const AccountLoginGate: React.FC<AccountLoginGateProps> = ({
   settings,
+  gasUrl,
+  lastSync,
+  isSyncing,
+  onRefreshState,
+  onConnectSheets,
   onLoginSuccess,
 }) => {
   const [selectedId, setSelectedId] = useState<AccountId>('owner');
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const [showSheetsConnect, setShowSheetsConnect] = useState(false);
+  const [sheetsUrlInput, setSheetsUrlInput] = useState(gasUrl);
+  const [sheetsStatus, setSheetsStatus] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+  const [isConnectingSheets, setIsConnectingSheets] = useState(false);
+
+  useEffect(() => {
+    if (gasUrl && !sheetsUrlInput) {
+      setSheetsUrlInput(gasUrl);
+    }
+  }, [gasUrl, sheetsUrlInput]);
 
   const selectedAccount: AccountProfile = settings.accounts[selectedId];
 
@@ -56,17 +90,86 @@ export const AccountLoginGate: React.FC<AccountLoginGateProps> = ({
     }
   };
 
+  const handleRefreshClick = async () => {
+    setSheetsStatus(null);
+    try {
+      await onRefreshState();
+      setSheetsStatus({
+        type: 'ok',
+        text: 'Data & PIN terbaru berhasil diperbarui.',
+      });
+    } catch (err) {
+      setSheetsStatus({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal menyegarkan data.',
+      });
+    }
+  };
+
+  const handleConnectSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = sheetsUrlInput.trim();
+    if (!cleaned) {
+      setSheetsStatus({
+        type: 'err',
+        text: 'Tempel URL Web App Google Apps Script dari Laptop Owner terlebih dahulu.',
+      });
+      return;
+    }
+    setIsConnectingSheets(true);
+    setSheetsStatus(null);
+    setError('');
+    try {
+      await onConnectSheets(cleaned);
+      setSheetsStatus({
+        type: 'ok',
+        text: 'Berhasil! Data & PIN terbaru dari Google Sheets sudah aktif di perangkat ini.',
+      });
+      setShowSheetsConnect(false);
+    } catch (err) {
+      setSheetsStatus({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal menghubungkan ke Google Sheets.',
+      });
+    } finally {
+      setIsConnectingSheets(false);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-[#F7F1E5] text-[#2C1E16] flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-[#FFFDF9] border border-[#E4D8C5] rounded-2xl p-6 sm:p-8 shadow-sm space-y-6">
+      <div className="w-full max-w-md bg-[#FFFDF9] border border-[#E4D8C5] rounded-2xl p-6 sm:p-8 shadow-sm space-y-5">
         <div className="flex flex-col items-center text-center">
           <BrandLogo customLogoUrl={settings.Logo_URL} variant="header" />
           <h1 className="font-display text-2xl font-bold text-[#2C1E16] mt-3">
-            Masuk Akun Coffee B
+            Masuk Akun {settings.Nama_Toko || 'Coffee B'}
           </h1>
           <p className="text-xs text-[#6E5647] mt-1">
             Pilih salah satu dari 3 akun terdaftar untuk mulai bekerja.
           </p>
+        </div>
+
+        {/* Sync Status Bar */}
+        <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#F7F1E5] border border-[#E4D8C5] text-[11px]">
+          <div className="min-w-0">
+            <span className="font-semibold text-[#2C1E16] block truncate">
+              {gasUrl ? 'Terhubung Google Sheets' : 'Mode Server Lokal'}
+            </span>
+            {lastSync && (
+              <span className="text-[#6E5647] block truncate">
+                Update: {new Date(lastSync).toLocaleTimeString('id-ID')}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={handleRefreshClick}
+            disabled={isSyncing}
+            className="px-2.5 py-1.5 rounded-lg bg-white border border-[#E4D8C5] text-[#2C1E16] font-semibold flex items-center gap-1.5 hover:bg-[#EFE7D8] cursor-pointer disabled:opacity-50 shrink-0"
+          >
+            <RefreshCw className={`w-3 h-3 ${isSyncing ? 'animate-spin' : ''}`} />
+            <span>Segarkan</span>
+          </button>
         </div>
 
         <div className="space-y-2">
@@ -158,13 +261,7 @@ export const AccountLoginGate: React.FC<AccountLoginGateProps> = ({
                 maxLength={12}
                 value={pin}
                 onChange={(e) => setPin(e.target.value)}
-                placeholder={`Masukkan PIN (default: ${
-                  selectedId === 'owner'
-                    ? '1234'
-                    : selectedId === 'kasir1'
-                    ? '1111'
-                    : '2222'
-                })`}
+                placeholder="Masukkan PIN akun..."
                 className="w-full pl-10 pr-4 py-3 rounded-xl bg-white border border-[#E4D8C5] font-mono text-base tracking-widest text-[#2C1E16] focus:outline-none focus:ring-2 focus:ring-[#B07D4F]"
                 autoFocus
               />
@@ -188,7 +285,77 @@ export const AccountLoginGate: React.FC<AccountLoginGateProps> = ({
             <ArrowRight className="w-4 h-4 shrink-0" />
           </button>
         </form>
+
+        {/* Direct Google Sheets connect helper for HP / new device */}
+        <div className="pt-3 border-t border-[#E4D8C5] space-y-2.5">
+          <button
+            type="button"
+            onClick={() => setShowSheetsConnect((v) => !v)}
+            className="w-full text-xs font-semibold text-[#94653B] hover:text-[#2C1E16] flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Link2 className="w-3.5 h-3.5" />
+            <span>
+              {showSheetsConnect
+                ? 'Tutup Pengaturan Sinkronisasi HP'
+                : 'PIN / data di HP masih lama? Hubungkan Google Sheets'}
+            </span>
+          </button>
+
+          {sheetsStatus && (
+            <div
+              className={`p-2.5 rounded-xl text-xs flex items-start gap-2 ${
+                sheetsStatus.type === 'ok'
+                  ? 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+                  : 'bg-red-50 border border-red-200 text-red-800'
+              }`}
+            >
+              {sheetsStatus.type === 'ok' ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+              ) : (
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              )}
+              <span>{sheetsStatus.text}</span>
+            </div>
+          )}
+
+          {showSheetsConnect && (
+            <form
+              onSubmit={handleConnectSubmit}
+              className="p-3 rounded-xl bg-[#F7F1E5] border border-[#E4D8C5] space-y-2.5"
+            >
+              <label
+                htmlFor="login-gas-url"
+                className="block text-[11px] font-semibold text-[#2C1E16]"
+              >
+                URL Web App Google Apps Script (dari Pengaturan Laptop)
+              </label>
+              <input
+                id="login-gas-url"
+                type="url"
+                value={sheetsUrlInput}
+                onChange={(e) => setSheetsUrlInput(e.target.value)}
+                placeholder="https://script.google.com/macros/s/.../exec"
+                className="w-full px-3 py-2 rounded-lg bg-white border border-[#E4D8C5] text-xs font-mono text-[#2C1E16] focus:outline-none focus:ring-2 focus:ring-[#B07D4F]"
+              />
+              <button
+                type="submit"
+                disabled={isConnectingSheets}
+                className="w-full py-2 px-3 rounded-lg bg-[#2C1E16] hover:bg-[#3E2B20] text-[#F7F1E5] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${isConnectingSheets ? 'animate-spin' : ''}`}
+                />
+                <span>
+                  {isConnectingSheets
+                    ? 'Menarik Data & PIN...'
+                    : 'Tarik Data & PIN Terbaru'}
+                </span>
+              </button>
+            </form>
+          )}
+        </div>
       </div>
     </div>
   );
 };
+

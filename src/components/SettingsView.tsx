@@ -89,6 +89,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [btTestMsg, setBtTestMsg] = useState<string | null>(null);
 
   const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedPhoneLink, setCopiedPhoneLink] = useState(false);
   const [showCodePreview, setShowCodePreview] = useState(false);
 
   useEffect(() => {
@@ -272,6 +273,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setTimeout(() => setCopiedCode(false), 2500);
     } catch {
       setShowCodePreview(true);
+    }
+  };
+
+  const activeGasUrl = (urlInput || gasUrl).trim();
+  const phoneSyncUrl =
+    activeGasUrl && typeof window !== 'undefined'
+      ? `${window.location.origin}/?gas=${encodeURIComponent(activeGasUrl)}`
+      : '';
+
+  const handleCopyPhoneLink = async () => {
+    if (!phoneSyncUrl) return;
+    try {
+      await navigator.clipboard.writeText(phoneSyncUrl);
+      setCopiedPhoneLink(true);
+      setTimeout(() => setCopiedPhoneLink(false), 2500);
+    } catch {
+      // Fallback: focus input or show message
     }
   };
 
@@ -527,6 +545,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </span>
             </button>
           </div>
+
+          {phoneSyncUrl && (
+            <div className="p-3.5 rounded-xl bg-[#F7F1E5] border border-[#E4D8C5] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#2C1E16]">
+                  Hubungkan HP / Perangkat Kasir Lain
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCopyPhoneLink}
+                  className="px-2.5 py-1 rounded-lg bg-[#2C1E16] hover:bg-[#3E2B20] text-[#F7F1E5] text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  {copiedPhoneLink ? (
+                    <>
+                      <Check className="w-3 h-3" />
+                      <span>Tersalin!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" />
+                      <span>Salin Link HP</span>
+                    </>
+                  )}
+                </button>
+              </div>
+              <p className="text-[11px] text-[#6E5647]">
+                Buka link ini di HP (atau tempel URL Google Apps Script di layar masuk HP) agar HP langsung memakai database, menu, dan PIN terbaru dari Google Sheets.
+              </p>
+              <input
+                type="text"
+                readOnly
+                value={phoneSyncUrl}
+                onFocus={(e) => e.currentTarget.select()}
+                className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-[#E4D8C5] font-mono text-[10px] text-[#6E5647]"
+              />
+            </div>
+          )}
         </form>
 
         {/* Full Editable Receipt Template & Store Branding */}
