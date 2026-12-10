@@ -25,12 +25,46 @@ export interface PromoItem {
 export type ShiftName = 'Shift 1 (08.00 - 15.00)' | 'Shift 2 (15.00 - 22.00)';
 export type OrderType = 'Dine-In' | 'Take Away';
 export type PaymentMethod = 'Tunai' | 'QRIS' | 'Transfer';
+export type AccountId = 'owner' | 'kasir1' | 'kasir2';
+
+export interface CashierPermissions {
+  kelolaMenuPromo: boolean;
+  lihatLaporan: boolean;
+  aksesPengaturan: boolean;
+  diskonManual: boolean;
+  editStruk: boolean;
+}
+
+export interface AccountProfile {
+  id: AccountId;
+  label: string;
+  nama: string;
+  pin: string;
+  aktif: boolean;
+  permissions: CashierPermissions;
+}
+
+export type AccountsConfig = Record<AccountId, AccountProfile>;
+
+export interface AuthAccountSession {
+  accountId: AccountId;
+  pin: string;
+  loggedInAt: string;
+}
 
 export interface CartItem {
   cartKey: string;
   menu: MenuItem;
   qty: number;
   note: string;
+}
+
+export interface ReceiptItemSnapshot {
+  nama: string;
+  qty: number;
+  harga: number;
+  note?: string;
+  subtotal: number;
 }
 
 export interface TransactionRecord {
@@ -40,7 +74,7 @@ export interface TransactionRecord {
   Shift: ShiftName;
   Nama_Kasir: string;
   Tipe_Pesanan: OrderType;
-  Meja_Area: string;
+  Meja_Area: string; // Atas nama pemesan (tanpa nomor meja)
   Detail_Item: string;
   Total_Qty: number;
   Subtotal: number;
@@ -50,23 +84,27 @@ export interface TransactionRecord {
   Metode_Bayar: PaymentMethod;
   Uang_Bayar: number;
   Kembalian: number;
-  itemsSnapshot?: Array<{
-    nama: string;
-    qty: number;
-    harga: number;
-    note?: string;
-    subtotal: number;
-  }>;
+  itemsSnapshot?: ReceiptItemSnapshot[];
   promoDiscountAmount?: number;
   manualDiscountAmount?: number;
   syncPending?: boolean;
 }
 
 export interface StoreSettings {
+  Nama_Toko: string;
   Logo_URL: string;
   Owner_PIN: string;
   Alamat_Toko: string;
+  Kontak_Toko: string;
+  Header_Struk: string;
   Footer_Struk: string;
+  Footer_Baris_2: string;
+  Tampilkan_Logo: boolean;
+  Tampilkan_Kasir: boolean;
+  Tampilkan_Pelanggan: boolean;
+  Lebar_Kertas: '58mm' | '80mm';
+  Auto_Print_Bluetooth: boolean;
+  accounts: AccountsConfig;
 }
 
 export interface CashierSession {
@@ -75,19 +113,57 @@ export interface CashierSession {
   startedAt: string;
 }
 
-export type AppTab = 'pos' | 'menu-promo' | 'laporan' | 'pengaturan';
-
-export const DINE_IN_TABLES = [
-  'Indoor - Meja 1 (Non-Smoking)',
-  'Outdoor - Meja 1',
-  'Outdoor - Meja 2',
-  'Outdoor - Meja 3',
-] as const;
+export type AppTab = 'pos' | 'menu-promo' | 'laporan' | 'pengaturan' | 'hak-akses';
 
 export const SHIFTS: ShiftName[] = [
   'Shift 1 (08.00 - 15.00)',
   'Shift 2 (15.00 - 22.00)',
 ];
+
+export const DEFAULT_ACCOUNTS_CONFIG: AccountsConfig = {
+  owner: {
+    id: 'owner',
+    label: 'Akun Owner',
+    nama: 'Owner Coffee B',
+    pin: '1234',
+    aktif: true,
+    permissions: {
+      kelolaMenuPromo: true,
+      lihatLaporan: true,
+      aksesPengaturan: true,
+      diskonManual: true,
+      editStruk: true,
+    },
+  },
+  kasir1: {
+    id: 'kasir1',
+    label: 'Akun Kasir 1',
+    nama: 'Kasir 1',
+    pin: '1111',
+    aktif: true,
+    permissions: {
+      kelolaMenuPromo: false,
+      lihatLaporan: false,
+      aksesPengaturan: false,
+      diskonManual: true,
+      editStruk: true,
+    },
+  },
+  kasir2: {
+    id: 'kasir2',
+    label: 'Akun Kasir 2',
+    nama: 'Kasir 2',
+    pin: '2222',
+    aktif: true,
+    permissions: {
+      kelolaMenuPromo: false,
+      lihatLaporan: false,
+      aksesPengaturan: false,
+      diskonManual: true,
+      editStruk: true,
+    },
+  },
+};
 
 export const DEFAULT_MENU_DATA: MenuItem[] = [
   { ID_Menu: 'MNU-001', Nama_Menu: 'Kopi Tubruk', Kategori: 'Coffee', Harga: 10000, Status_Aktif: 'Aktif' },
@@ -101,8 +177,18 @@ export const DEFAULT_MENU_DATA: MenuItem[] = [
 ];
 
 export const DEFAULT_STORE_SETTINGS: StoreSettings = {
+  Nama_Toko: 'COFFEE B',
   Logo_URL: '',
   Owner_PIN: '1234',
   Alamat_Toko: 'Coffee B · Jam Operasional 08.00 - 22.00 WIB',
+  Kontak_Toko: '',
+  Header_Struk: '',
   Footer_Struk: 'Terima kasih telah berkunjung ke Coffee B!',
+  Footer_Baris_2: '',
+  Tampilkan_Logo: true,
+  Tampilkan_Kasir: true,
+  Tampilkan_Pelanggan: true,
+  Lebar_Kertas: '58mm',
+  Auto_Print_Bluetooth: false,
+  accounts: DEFAULT_ACCOUNTS_CONFIG,
 };

@@ -16,11 +16,11 @@ import {
   Printer,
   StickyNote,
   RefreshCw,
+  UserRound,
 } from 'lucide-react';
 import {
   CartItem,
   CashierSession,
-  DINE_IN_TABLES,
   MenuCategory,
   MenuItem,
   OrderType,
@@ -43,6 +43,8 @@ interface CashierPOSProps {
   menu: MenuItem[];
   promos: PromoItem[];
   settings: StoreSettings;
+  defaultCashierName?: string;
+  allowManualDiscount: boolean;
   cashierSession: CashierSession | null;
   onStartSession: (session: CashierSession) => void;
   onClearSession: () => void;
@@ -57,6 +59,8 @@ const QUICK_CASH = [20000, 50000, 100000];
 export const CashierPOS: React.FC<CashierPOSProps> = ({
   menu,
   promos,
+  defaultCashierName = '',
+  allowManualDiscount,
   cashierSession,
   onStartSession,
   onClearSession,
@@ -66,8 +70,14 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
 }) => {
   // Shift login form state
   const [shiftInput, setShiftInput] = useState<ShiftName>(() => getSuggestedShift());
-  const [cashierNameInput, setCashierNameInput] = useState('');
+  const [cashierNameInput, setCashierNameInput] = useState(defaultCashierName);
   const [sessionError, setSessionError] = useState('');
+
+  useEffect(() => {
+    if (defaultCashierName && !cashierNameInput) {
+      setCashierNameInput(defaultCashierName);
+    }
+  }, [defaultCashierName, cashierNameInput]);
 
   // Catalog filter state
   const [selectedCategory, setSelectedCategory] = useState<'Semua' | MenuCategory>('Semua');
@@ -75,7 +85,7 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
 
   // Order & Cart state
   const [orderType, setOrderType] = useState<OrderType>('Dine-In');
-  const [selectedTable, setSelectedTable] = useState<string>(DINE_IN_TABLES[0]);
+  const [customerName, setCustomerName] = useState<string>('');
   const [cart, setCart] = useState<CartItem[]>([]);
   const [expandedNoteKey, setExpandedNoteKey] = useState<string | null>(null);
 
@@ -167,9 +177,10 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
   );
 
   const manualDiscount = useMemo(() => {
+    if (!allowManualDiscount) return 0;
     const num = Number(manualDiscountInput.replace(/\D/g, '')) || 0;
     return Math.min(Math.max(0, subtotal - promoDiscount), num);
-  }, [manualDiscountInput, subtotal, promoDiscount]);
+  }, [allowManualDiscount, manualDiscountInput, subtotal, promoDiscount]);
 
   const totalDiscount = promoDiscount + manualDiscount;
   const totalAkhir = Math.max(0, subtotal - totalDiscount);
@@ -292,6 +303,7 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
         promoLabelParts.push('Diskon Manual');
       }
 
+      const trimmedCustomer = customerName.trim();
       const tx: TransactionRecord = {
         No_Invoice: generateInvoiceNumber(now),
         Tanggal: tanggal,
@@ -299,7 +311,7 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
         Shift: cashierSession.shift,
         Nama_Kasir: cashierSession.cashierName,
         Tipe_Pesanan: orderType,
-        Meja_Area: orderType === 'Dine-In' ? selectedTable : 'Take Away',
+        Meja_Area: trimmedCustomer || 'Pelanggan Umum',
         Detail_Item: detailItemStr,
         Total_Qty: totalQty,
         Subtotal: subtotal,
@@ -322,8 +334,9 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
 
       await onSubmitTransaction(tx);
 
-      // Reset cart for next customer
+      // Reset cart & customer name for next customer
       setCart([]);
+      setCustomerName('');
       setSelectedPromoId('');
       setManualDiscountInput('');
       setCashPaidInput('');
@@ -586,28 +599,23 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
             </button>
           </div>
 
-          {orderType === 'Dine-In' && (
-            <div>
-              <label
-                htmlFor="table-select"
-                className="block text-xs font-semibold text-[#6E5647] mb-1.5"
-              >
-                Pilih Meja Coffee B
-              </label>
-              <select
-                id="table-select"
-                value={selectedTable}
-                onChange={(e) => setSelectedTable(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-white border border-[#E4D8C5] text-xs font-medium text-[#2C1E16] focus:outline-none focus:ring-2 focus:ring-[#B07D4F]"
-              >
-                {DINE_IN_TABLES.map((table) => (
-                  <option key={table} value={table}>
-                    {table}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
+          <div>
+            <label
+              htmlFor="customer-name-input"
+              className="flex items-center gap-1.5 text-xs font-semibold text-[#6E5647] mb-1.5"
+            >
+              <UserRound className="w-3.5 h-3.5" />
+              <span>Pesanan Atas Nama (Tanpa Nomor Meja)</span>
+            </label>
+            <input
+              id="customer-name-input"
+              type="text"
+              value={customerName}
+              onChange={(e) => setCustomerName(e.target.value)}
+              placeholder="Contoh: Kak Rina, Budi, Meja Depan..."
+              className="w-full px-3 py-2 rounded-xl bg-white border border-[#E4D8C5] text-xs font-medium text-[#2C1E16] placeholder-[#6E5647]/60 focus:outline-none focus:ring-2 focus:ring-[#B07D4F]"
+            />
+          </div>
         </div>
 
         {/* Cart Items */}
@@ -787,12 +795,13 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
                 id="manual-discount"
                 type="text"
                 inputMode="numeric"
-                value={manualDiscountInput}
+                disabled={!allowManualDiscount}
+                value={allowManualDiscount ? manualDiscountInput : ''}
                 onChange={(e) =>
                   setManualDiscountInput(e.target.value.replace(/\D/g, ''))
                 }
-                placeholder="0"
-                className="w-full px-2.5 py-2 rounded-xl bg-white border border-[#E4D8C5] text-xs font-mono text-[#2C1E16] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#B07D4F]"
+                placeholder={allowManualDiscount ? '0' : 'Dibatasi Owner'}
+                className="w-full px-2.5 py-2 rounded-xl bg-white border border-[#E4D8C5] text-xs font-mono text-[#2C1E16] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#B07D4F] disabled:bg-[#EFE7D8]/60 disabled:cursor-not-allowed"
               />
             </div>
           </div>

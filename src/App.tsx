@@ -6,9 +6,13 @@ import {
   Settings,
   Menu as MenuIcon,
   X,
+  ShieldCheck,
+  LogOut,
 } from 'lucide-react';
 import {
+  AccountsConfig,
   AppTab,
+  AuthAccountSession,
   CashierSession,
   MenuItem,
   MenuStatus,
@@ -21,12 +25,14 @@ import {
   apiAddTransaction,
   apiDeleteMenu,
   apiDeletePromo,
+  apiSaveAccounts,
   apiSaveMenu,
   apiSavePromo,
   apiSaveSettings,
   apiSetGasUrl,
   apiToggleMenuStatus,
   apiTogglePromoStatus,
+  AuthHeadersContext,
   fetchServerState,
   flushOfflineQueues,
   getLastSyncTime,
@@ -47,11 +53,17 @@ import {
   subscribeCrossTabSync,
   subscribeServerStream,
 } from './services/sheetsApi';
+import {
+  printReceiptViaBluetooth,
+  useBluetoothPrinter,
+} from './utils/bluetoothPrinter';
 import { BrandLogo } from './components/BrandLogo';
+import { AccountLoginGate } from './components/AccountLoginGate';
 import { CashierPOS } from './components/CashierPOS';
 import { MenuPromoManager } from './components/MenuPromoManager';
 import { ReportsView } from './components/ReportsView';
 import { SettingsView } from './components/SettingsView';
+import { AccessControlView } from './components/AccessControlView';
 import { OwnerPinGate } from './components/OwnerPinGate';
 import { ReceiptModal } from './components/ReceiptModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -60,6 +72,8 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 const CASHIER_SESSION_KEY = 'coffeeb_cashier_session';
 
 export default function App() {
+  const bt = useBluetoothPrinter();
+
   const [activeTab, setActiveTab] = useState<AppTab>('pos');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
@@ -75,9 +89,11 @@ export default function App() {
     () => loadPendingTransactions().length
   );
 
-  // Store verified Owner PIN in memory only while Owner Mode is unlocked
-  const [ownerPin, setOwnerPin] = useState<string>('');
-  const isOwnerUnlocked = ownerPin !== '';
+  // Active logged-in account (only 3: owner, kasir1, kasir2) in memory
+  const [accountSession, setAccountSession] = useState<AuthAccountSession | null>(null);
+  // Temporary Owner PIN elevation when logged in as Kasir 1/2
+  const [ownerPinOverride, setOwnerPinOverride] = useState<string>('');
+  const [streamConnected, setStreamConnected] = useState<boolean>(true);
 
   const [isSyncing, setIsSyncing] = useState(false);
   const [receiptTransaction, setReceiptTransaction] =
@@ -112,14 +128,18 @@ export default function App() {
       await flushOfflineQueues();
       const snap = await fetchServerState();
       applyServerSnapshot(snap);
+      setStreamConnected(true);
     } catch {
-      // Keep local cache when offline
+      setStreamConnected(false);
     }
   }, [applyServerSnapshot]);
 
-  // Real-time SSE sync across all connected devices & accounts
+  // Real-time SSE sync across all connected devices & the 3 accounts
   useEffect(() => {
-    const unsubscribeStream = subscribeServerStream(applyServerSnapshot);
+    const unsubscribeStream = subscribeServerStream(
+      applyServerSnapshot,
+      (connected) => setStreamConnected(connected)
+    );
     refreshFromServer();
 
     const unsubscribeCrossTab = subscribeCrossTabSync(() => {
@@ -151,6 +171,76 @@ export default function App() {
     };
   }, [applyServerSnapshot, refreshFromServer]);
 
+  // Fallback Google Sheets polling ONLY when SSE backend is unreachable & GAS URL is set
+  useEffect(() => {
+    if (streamConnected || !gasUrl) return;
+    const timer = setInterval(() => {
+      serverSyncAll()
+        .then((res) => applyServerSnapshot(res.snapshot))
+        .catch(() => {});
+    }, 6000);
+    return () => clearInterval(timer);
+  }, [streamConnected, gasUrl, applyServerSnapshot]);
+
+  // Live enforcement: if Owner disables Kasir 1 or Kasir 2 in real time, log them out immediately
+  useEffect(() => {
+    if (!accountSession) return;
+    const profile = settings.accounts[accountSession.accountId];
+    if (!profile || !profile.aktif) {
+      setAccountSession(null);
+      setOwnerPinOverride('');
+      setCashierSession(null);
+      sessionStorage.removeItem(CASHIER_SESSION_KEY);
+      setActiveTab('pos');
+    }
+  }, [accountSession, settings.accounts]);
+
+  const activeAccountProfile = accountSession
+    ? settings.accounts[accountSession.accountId]
+    : null;
+  const isOwnerAccount = accountSession?.accountId === 'owner';
+  const hasOwnerElevation = isOwnerAccount || ownerPinOverride !== '';
+
+  const canMenuPromo =
+    hasOwnerElevation || Boolean(activeAccountProfile?.permissions.kelolaMenuPromo);
+  const canReports =
+    hasOwnerElevation || Boolean(activeAccountProfile?.permissions.lihatLaporan);
+  const canSettings =
+    hasOwnerElevation || Boolean(activeAccountProfile?.permissions.aksesPengaturan);
+  const canAccessControl = hasOwnerElevation;
+  const canManualDiscount =
+    hasOwnerElevation || Boolean(activeAccountProfile?.permissions.diskonManual);
+  const canEditReceipt =
+    hasOwnerElevation || Boolean(activeAccountProfile?.permissions.editStruk);
+
+  const authHeadersContext: AuthHeadersContext = {
+    accountSession,
+    ownerPinOverride,
+  };
+
+  const handleLoginSuccess = (
+    session: AuthAccountSession,
+    snap?: ServerSnapshot
+  ) => {
+    if (snap) {
+      applyServerSnapshot(snap);
+    }
+    setAccountSession(session);
+    setOwnerPinOverride('');
+    setActiveTab('pos');
+    // Reset shift gate if switched to another account
+    setCashierSession(null);
+    sessionStorage.removeItem(CASHIER_SESSION_KEY);
+  };
+
+  const handleLogoutAccount = () => {
+    setAccountSession(null);
+    setOwnerPinOverride('');
+    setCashierSession(null);
+    sessionStorage.removeItem(CASHIER_SESSION_KEY);
+    setActiveTab('pos');
+  };
+
   const handleStartCashierSession = (session: CashierSession) => {
     setCashierSession(session);
     sessionStorage.setItem(CASHIER_SESSION_KEY, JSON.stringify(session));
@@ -167,7 +257,10 @@ export default function App() {
       try {
         const result = await serverSyncAll(
           urlOverride !== undefined
-            ? { gasUrl: urlOverride, ownerPin }
+            ? {
+                gasUrl: urlOverride,
+                auth: { accountSession, ownerPinOverride },
+              }
             : undefined
         );
         applyServerSnapshot(result.snapshot);
@@ -181,10 +274,10 @@ export default function App() {
         setIsSyncing(false);
       }
     },
-    [applyServerSnapshot, ownerPin]
+    [applyServerSnapshot, accountSession, ownerPinOverride]
   );
 
-  // Cashier Transaction Submission (Add-Only + real-time broadcast + Google Sheets)
+  // Cashier Transaction Submission (Add-Only + real-time broadcast + Google Sheets + optional Auto Bluetooth Print)
   const handleSubmitTransaction = async (tx: TransactionRecord) => {
     const res = await apiAddTransaction(tx);
     if (res.data) {
@@ -196,17 +289,22 @@ export default function App() {
       saveLocalTransactions(updated);
       setPendingCount(loadPendingTransactions().length);
     }
-    setReceiptTransaction({ ...tx, syncPending: !res.synced });
+    const finalTx = { ...tx, syncPending: !res.synced };
+    setReceiptTransaction(finalTx);
+
+    if (settings.Auto_Print_Bluetooth && bt.connected) {
+      printReceiptViaBluetooth(finalTx, settings).catch(() => {});
+    }
   };
 
-  // Owner Menu Actions (real-time broadcast + Google Sheets)
+  // Menu Actions
   const handleSaveMenu = async (item: MenuItem) => {
     const updated = menu.some((m) => m.ID_Menu === item.ID_Menu)
       ? menu.map((m) => (m.ID_Menu === item.ID_Menu ? item : m))
       : [...menu, item];
     setMenu(updated);
     saveLocalMenu(updated);
-    return apiSaveMenu(item, ownerPin);
+    return apiSaveMenu(item, authHeadersContext);
   };
 
   const handleToggleMenuStatus = async (id: string, nextStatus: MenuStatus) => {
@@ -215,7 +313,7 @@ export default function App() {
     );
     setMenu(updated);
     saveLocalMenu(updated);
-    return apiToggleMenuStatus(id, nextStatus, ownerPin);
+    return apiToggleMenuStatus(id, nextStatus, authHeadersContext);
   };
 
   const handleDeleteMenu = async (id: string) => {
@@ -223,17 +321,17 @@ export default function App() {
     const updated = menu.filter((m) => m.ID_Menu.trim() !== targetId);
     setMenu(updated);
     saveLocalMenu(updated);
-    return apiDeleteMenu(targetId, ownerPin);
+    return apiDeleteMenu(targetId, authHeadersContext);
   };
 
-  // Owner Promo Actions
+  // Promo Actions
   const handleSavePromo = async (item: PromoItem) => {
     const updated = promos.some((p) => p.ID_Promo === item.ID_Promo)
       ? promos.map((p) => (p.ID_Promo === item.ID_Promo ? item : p))
       : [...promos, item];
     setPromos(updated);
     saveLocalPromo(updated);
-    return apiSavePromo(item, ownerPin);
+    return apiSavePromo(item, authHeadersContext);
   };
 
   const handleTogglePromoStatus = async (id: string, nextStatus: PromoStatus) => {
@@ -242,7 +340,7 @@ export default function App() {
     );
     setPromos(updated);
     saveLocalPromo(updated);
-    return apiTogglePromoStatus(id, nextStatus, ownerPin);
+    return apiTogglePromoStatus(id, nextStatus, authHeadersContext);
   };
 
   const handleDeletePromo = async (id: string) => {
@@ -250,44 +348,91 @@ export default function App() {
     const updated = promos.filter((p) => p.ID_Promo.trim() !== targetId);
     setPromos(updated);
     saveLocalPromo(updated);
-    return apiDeletePromo(targetId, ownerPin);
+    return apiDeletePromo(targetId, authHeadersContext);
   };
 
-  // Settings Actions
+  // Settings & Hak Akses Actions
   const handleSaveGasUrl = (url: string) => {
     const cleaned = url.trim();
     saveGasUrl(cleaned);
     setGasUrl(cleaned);
-    if (ownerPin) {
-      apiSetGasUrl(cleaned, ownerPin).catch(() => {});
+    if (canSettings) {
+      apiSetGasUrl(cleaned, authHeadersContext).catch(() => {});
     }
   };
 
   const handleSaveSettings = async (nextSettings: StoreSettings) => {
     setSettings(nextSettings);
     saveLocalSettings(nextSettings);
-    const res = await apiSaveSettings(nextSettings, ownerPin);
-    if (nextSettings.Owner_PIN) {
-      setOwnerPin(nextSettings.Owner_PIN);
+    const res = await apiSaveSettings(nextSettings, authHeadersContext);
+    if (isOwnerAccount && nextSettings.Owner_PIN && accountSession) {
+      setAccountSession({ ...accountSession, pin: nextSettings.Owner_PIN });
+    } else if (ownerPinOverride && nextSettings.Owner_PIN) {
+      setOwnerPinOverride(nextSettings.Owner_PIN);
     }
     return res;
   };
 
+  const handleSaveAccounts = async (nextAccounts: AccountsConfig) => {
+    const nextSettings: StoreSettings = {
+      ...settings,
+      Owner_PIN: nextAccounts.owner.pin,
+      accounts: nextAccounts,
+    };
+    setSettings(nextSettings);
+    saveLocalSettings(nextSettings);
+    const res = await apiSaveAccounts(nextAccounts, authHeadersContext);
+    if (isOwnerAccount && accountSession) {
+      setAccountSession({ ...accountSession, pin: nextAccounts.owner.pin });
+    } else if (ownerPinOverride) {
+      setOwnerPinOverride(nextAccounts.owner.pin);
+    }
+    return res;
+  };
+
+  const handleLockOwner = () => {
+    if (ownerPinOverride) {
+      setOwnerPinOverride('');
+    } else {
+      handleLogoutAccount();
+    }
+  };
+
+  if (!accountSession || !activeAccountProfile) {
+    return (
+      <AccountLoginGate
+        settings={settings}
+        onLoginSuccess={handleLoginSuccess}
+      />
+    );
+  }
+
   const navItems: Array<{
     id: AppTab;
     label: string;
-    ownerProtected: boolean;
+    unlocked: boolean;
     Icon: React.ComponentType<{ className?: string }>;
   }> = [
-    { id: 'pos', label: 'Kasir POS', ownerProtected: false, Icon: Store },
+    { id: 'pos', label: 'Kasir POS', unlocked: true, Icon: Store },
     {
       id: 'menu-promo',
       label: 'Kelola Menu & Promo',
-      ownerProtected: true,
+      unlocked: canMenuPromo,
       Icon: SlidersHorizontal,
     },
-    { id: 'laporan', label: 'Laporan', ownerProtected: true, Icon: BarChart3 },
-    { id: 'pengaturan', label: 'Pengaturan', ownerProtected: true, Icon: Settings },
+    { id: 'laporan', label: 'Laporan', unlocked: canReports, Icon: BarChart3 },
+    {
+      id: 'pengaturan',
+      label: 'Pengaturan & Printer',
+      unlocked: canSettings,
+      Icon: Settings,
+    },
+    {
+      id: 'hak-akses',
+      label: 'Hak Akses Akun',
+      unlocked: canAccessControl,
+      Icon: ShieldCheck,
+    },
   ];
 
   const handleTabSelect = (id: AppTab) => {
@@ -304,7 +449,7 @@ export default function App() {
         </div>
 
         <nav className="flex-1 p-3.5 space-y-1.5" aria-label="Navigasi Utama">
-          {navItems.map(({ id, label, ownerProtected, Icon }) => {
+          {navItems.map(({ id, label, unlocked, Icon }) => {
             const active = activeTab === id;
             return (
               <button
@@ -321,8 +466,8 @@ export default function App() {
                   <Icon className="w-4 h-4 shrink-0" />
                   <span className="truncate">{label}</span>
                 </span>
-                {ownerProtected && !isOwnerUnlocked && (
-                  <span className="text-[10px] opacity-70 shrink-0">PIN</span>
+                {!unlocked && (
+                  <span className="text-[10px] opacity-70 shrink-0">Owner</span>
                 )}
               </button>
             );
@@ -331,9 +476,27 @@ export default function App() {
 
         <div className="p-4 border-t border-[#3E2B20] space-y-3">
           <PWAInstallButton variant="sidebar" customLogoUrl={settings.Logo_URL} />
-          <div className="text-[11px] text-[#F7F1E5]/65 leading-relaxed">
-            <div className="font-semibold text-[#F7F1E5]/90">Coffee B POS</div>
-            <div>08.00 – 22.00 WIB · Sinkron Real-Time</div>
+
+          <div className="p-2.5 rounded-xl bg-[#3E2B20]/80 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#F7F1E5] truncate">
+                {activeAccountProfile.label}
+              </span>
+              <span className="text-[10px] text-[#B07D4F] font-semibold shrink-0">
+                {isOwnerAccount ? 'Full' : 'Kasir'}
+              </span>
+            </div>
+            <div className="text-[11px] text-[#F7F1E5]/70 truncate">
+              {activeAccountProfile.nama}
+            </div>
+            <button
+              type="button"
+              onClick={handleLogoutAccount}
+              className="w-full mt-1 py-1.5 px-2.5 rounded-lg bg-[#2C1E16] hover:bg-[#1E140E] text-[11px] text-[#F7F1E5]/90 flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <LogOut className="w-3 h-3" />
+              <span>Ganti Akun / Keluar</span>
+            </button>
           </div>
         </div>
       </aside>
@@ -357,7 +520,7 @@ export default function App() {
       {/* Mobile Nav Drawer */}
       {mobileNavOpen && (
         <div className="lg:hidden bg-[#2C1E16] text-[#F7F1E5] px-4 pb-4 pt-1 border-b border-[#3E2B20] space-y-1.5">
-          {navItems.map(({ id, label, ownerProtected, Icon }) => {
+          {navItems.map(({ id, label, unlocked, Icon }) => {
             const active = activeTab === id;
             return (
               <button
@@ -374,12 +537,24 @@ export default function App() {
                   <Icon className="w-4 h-4" />
                   <span>{label}</span>
                 </span>
-                {ownerProtected && !isOwnerUnlocked && (
-                  <span className="text-[10px] opacity-75">PIN</span>
+                {!unlocked && (
+                  <span className="text-[10px] opacity-75">Owner</span>
                 )}
               </button>
             );
           })}
+          <div className="pt-2 border-t border-[#3E2B20] flex items-center justify-between text-xs">
+            <span className="text-[#F7F1E5]/80 truncate">
+              {activeAccountProfile.label} ({activeAccountProfile.nama})
+            </span>
+            <button
+              type="button"
+              onClick={handleLogoutAccount}
+              className="px-2.5 py-1.5 rounded-lg bg-[#3E2B20] text-[#F7F1E5] text-xs cursor-pointer"
+            >
+              Ganti Akun
+            </button>
+          </div>
         </div>
       )}
 
@@ -391,6 +566,8 @@ export default function App() {
               menu={menu}
               promos={promos}
               settings={settings}
+              defaultCashierName={activeAccountProfile.nama}
+              allowManualDiscount={canManualDiscount}
               cashierSession={cashierSession}
               onStartSession={handleStartCashierSession}
               onClearSession={handleClearCashierSession}
@@ -403,7 +580,7 @@ export default function App() {
           )}
 
           {activeTab === 'menu-promo' &&
-            (isOwnerUnlocked ? (
+            (canMenuPromo ? (
               <MenuPromoManager
                 menu={menu}
                 promos={promos}
@@ -413,60 +590,77 @@ export default function App() {
                 onSavePromo={handleSavePromo}
                 onTogglePromoStatus={handleTogglePromoStatus}
                 onDeletePromo={handleDeletePromo}
-                onLockOwner={() => setOwnerPin('')}
+                onLockOwner={handleLockOwner}
               />
             ) : (
               <OwnerPinGate
                 expectedPin={settings.Owner_PIN}
                 sectionLabel="Kelola Menu & Promo"
-                onUnlock={(pin) => setOwnerPin(pin)}
+                onUnlock={(pin) => setOwnerPinOverride(pin)}
               />
             ))}
 
           {activeTab === 'laporan' &&
-            (isOwnerUnlocked ? (
+            (canReports ? (
               <ReportsView
                 transactions={transactions}
                 isSyncing={isSyncing}
                 onRefresh={async () => {
                   await syncWithSheets().catch(() => {});
                 }}
-                onLockOwner={() => setOwnerPin('')}
+                onLockOwner={handleLockOwner}
               />
             ) : (
               <OwnerPinGate
                 expectedPin={settings.Owner_PIN}
                 sectionLabel="Rekap Laporan Penjualan"
-                onUnlock={(pin) => setOwnerPin(pin)}
+                onUnlock={(pin) => setOwnerPinOverride(pin)}
               />
             ))}
 
           {activeTab === 'pengaturan' &&
-            (isOwnerUnlocked ? (
+            (canSettings ? (
               <SettingsView
                 gasUrl={gasUrl}
                 lastSync={lastSync}
                 pendingCount={pendingCount}
                 settings={settings}
+                isOwnerAccount={hasOwnerElevation}
                 onSaveGasUrl={handleSaveGasUrl}
                 onTestAndSync={syncWithSheets}
                 onSaveSettings={handleSaveSettings}
-                onLockOwner={() => setOwnerPin('')}
+                onLockOwner={handleLockOwner}
               />
             ) : (
               <OwnerPinGate
                 expectedPin={settings.Owner_PIN}
-                sectionLabel="Pengaturan & Koneksi Sheets"
-                onUnlock={(pin) => setOwnerPin(pin)}
+                sectionLabel="Pengaturan Printer, Struk & Sheets"
+                onUnlock={(pin) => setOwnerPinOverride(pin)}
+              />
+            ))}
+
+          {activeTab === 'hak-akses' &&
+            (canAccessControl ? (
+              <AccessControlView
+                accounts={settings.accounts}
+                onSaveAccounts={handleSaveAccounts}
+                onLockOwner={handleLockOwner}
+              />
+            ) : (
+              <OwnerPinGate
+                expectedPin={settings.Owner_PIN}
+                sectionLabel="Hak Akses 3 Akun (Khusus Owner)"
+                onUnlock={(pin) => setOwnerPinOverride(pin)}
               />
             ))}
         </div>
       </main>
 
-      {/* 58mm Thermal Receipt Preview Modal */}
+      {/* Thermal Receipt Preview & Full Editor Modal */}
       <ReceiptModal
         transaction={receiptTransaction}
         settings={settings}
+        canEditReceipt={canEditReceipt}
         onClose={() => setReceiptTransaction(null)}
       />
 

@@ -1,4 +1,10 @@
 import {
+  AccountId,
+  AccountProfile,
+  AccountsConfig,
+  AuthAccountSession,
+  CashierPermissions,
+  DEFAULT_ACCOUNTS_CONFIG,
   DEFAULT_MENU_DATA,
   DEFAULT_STORE_SETTINGS,
   MenuItem,
@@ -30,6 +36,229 @@ export interface ServerSnapshot {
   transaksi: TransactionRecord[];
   pengaturan: StoreSettings;
   lastSync: string;
+}
+
+export interface AuthHeadersContext {
+  accountSession?: AuthAccountSession | null;
+  ownerPinOverride?: string;
+}
+
+class BackendUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'BackendUnavailableError';
+  }
+}
+
+function parseBooleanValue(val: unknown, fallback: boolean): boolean {
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'string') {
+    const lower = val.trim().toLowerCase();
+    if (lower === 'true') return true;
+    if (lower === 'false') return false;
+  }
+  return fallback;
+}
+
+export function normalizeAccountsConfig(
+  rawAccounts: unknown,
+  fallbackOwnerPin: string
+): AccountsConfig {
+  let parsed: Partial<Record<AccountId, Partial<AccountProfile>>> = {};
+  if (typeof rawAccounts === 'string') {
+    try {
+      parsed = JSON.parse(rawAccounts) as Partial<Record<AccountId, Partial<AccountProfile>>>;
+    } catch {
+      parsed = {};
+    }
+  } else if (rawAccounts && typeof rawAccounts === 'object') {
+    parsed = rawAccounts as Partial<Record<AccountId, Partial<AccountProfile>>>;
+  }
+
+  const normalizeOne = (id: AccountId): AccountProfile => {
+    const base = DEFAULT_ACCOUNTS_CONFIG[id];
+    const incoming = parsed[id] || {};
+    const perms = (incoming.permissions || {}) as Partial<CashierPermissions>;
+    const rawPin = String(incoming.pin || '').trim();
+    return {
+      id,
+      label: base.label,
+      nama: String(incoming.nama || base.nama).trim() || base.nama,
+      pin:
+        id === 'owner'
+          ? rawPin || fallbackOwnerPin || base.pin
+          : rawPin || base.pin,
+      aktif: id === 'owner' ? true : parseBooleanValue(incoming.aktif, base.aktif),
+      permissions:
+        id === 'owner'
+          ? { ...base.permissions }
+          : {
+              kelolaMenuPromo: parseBooleanValue(perms.kelolaMenuPromo, base.permissions.kelolaMenuPromo),
+              lihatLaporan: parseBooleanValue(perms.lihatLaporan, base.permissions.lihatLaporan),
+              aksesPengaturan: parseBooleanValue(perms.aksesPengaturan, base.permissions.aksesPengaturan),
+              diskonManual: parseBooleanValue(perms.diskonManual, base.permissions.diskonManual),
+              editStruk: parseBooleanValue(perms.editStruk, base.permissions.editStruk),
+            },
+    };
+  };
+
+  return {
+    owner: normalizeOne('owner'),
+    kasir1: normalizeOne('kasir1'),
+    kasir2: normalizeOne('kasir2'),
+  };
+}
+
+export function normalizeStoreSettings(
+  raw: Record<string, unknown>,
+  base?: StoreSettings
+): StoreSettings {
+  const ref = base || DEFAULT_STORE_SETTINGS;
+  const ownerPin = String(raw.Owner_PIN ?? ref.Owner_PIN ?? '1234').trim() || '1234';
+  const accountsSource = raw.accounts ?? raw.Akun_Config ?? ref.accounts;
+  const accounts = normalizeAccountsConfig(accountsSource, ownerPin);
+  const syncedOwnerPin =
+    String(raw.Owner_PIN !== undefined ? ownerPin : accounts.owner.pin || ownerPin).trim() || '1234';
+  accounts.owner.pin = syncedOwnerPin;
+
+  return {
+    Nama_Toko: String(raw.Nama_Toko ?? ref.Nama_Toko).trim() || DEFAULT_STORE_SETTINGS.Nama_Toko,
+    Logo_URL: String(raw.Logo_URL ?? ref.Logo_URL).trim(),
+    Owner_PIN: syncedOwnerPin,
+    Alamat_Toko: String(raw.Alamat_Toko ?? ref.Alamat_Toko).trim() || DEFAULT_STORE_SETTINGS.Alamat_Toko,
+    Kontak_Toko: String(raw.Kontak_Toko ?? ref.Kontak_Toko).trim(),
+    Header_Struk: String(raw.Header_Struk ?? ref.Header_Struk).trim(),
+    Footer_Struk: String(raw.Footer_Struk ?? ref.Footer_Struk).trim() || DEFAULT_STORE_SETTINGS.Footer_Struk,
+    Footer_Baris_2: String(raw.Footer_Baris_2 ?? ref.Footer_Baris_2).trim(),
+    Tampilkan_Logo: parseBooleanValue(raw.Tampilkan_Logo, ref.Tampilkan_Logo),
+    Tampilkan_Kasir: parseBooleanValue(raw.Tampilkan_Kasir, ref.Tampilkan_Kasir),
+    Tampilkan_Pelanggan: parseBooleanValue(raw.Tampilkan_Pelanggan, ref.Tampilkan_Pelanggan),
+    Lebar_Kertas:
+      raw.Lebar_Kertas === '80mm' || (raw.Lebar_Kertas === undefined && ref.Lebar_Kertas === '80mm')
+        ? '80mm'
+        : '58mm',
+    Auto_Print_Bluetooth: parseBooleanValue(raw.Auto_Print_Bluetooth, ref.Auto_Print_Bluetooth),
+    accounts,
+  };
+}
+
+function serializeSettingsForSheets(s: StoreSettings): Record<string, string> {
+  return {
+    Nama_Toko: s.Nama_Toko,
+    Logo_URL: s.Logo_URL,
+    Owner_PIN: s.Owner_PIN,
+    Alamat_Toko: s.Alamat_Toko,
+    Kontak_Toko: s.Kontak_Toko,
+    Header_Struk: s.Header_Struk,
+    Footer_Struk: s.Footer_Struk,
+    Footer_Baris_2: s.Footer_Baris_2,
+    Tampilkan_Logo: String(s.Tampilkan_Logo),
+    Tampilkan_Kasir: String(s.Tampilkan_Kasir),
+    Tampilkan_Pelanggan: String(s.Tampilkan_Pelanggan),
+    Lebar_Kertas: s.Lebar_Kertas,
+    Auto_Print_Bluetooth: String(s.Auto_Print_Bluetooth),
+    Akun_Config: JSON.stringify(s.accounts),
+  };
+}
+
+async function safeReadJsonResponse<T>(res: Response): Promise<T> {
+  const rawText = await res.text();
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (!contentType.includes('application/json')) {
+    throw new BackendUnavailableError(
+      'Endpoint server tidak mengembalikan JSON. Menggunakan sinkronisasi Google Sheets langsung.'
+    );
+  }
+  try {
+    return JSON.parse(rawText) as T;
+  } catch {
+    throw new BackendUnavailableError('Respon server bukan JSON valid.');
+  }
+}
+
+async function safeParseGasResponse<T>(res: Response): Promise<T> {
+  const rawText = await res.text();
+  if (!res.ok) {
+    if (rawText.includes('The page could not be found') || res.status === 404) {
+      throw new Error(
+        'URL Web App Google Apps Script tidak ditemukan (404). Pastikan menyalin Web App URL (/exec), bukan URL editor.'
+      );
+    }
+    throw new Error(`HTTP ${res.status}: Gagal menghubungi Google Sheets.`);
+  }
+  try {
+    return JSON.parse(rawText) as T;
+  } catch {
+    if (rawText.includes('The page could not be found') || rawText.includes('The page cannot be found')) {
+      throw new Error(
+        'URL Web App Google Apps Script tidak ditemukan. Pastikan menggunakan Web App URL (/exec) dengan akses Anyone.'
+      );
+    }
+    if (
+      rawText.includes('accounts.google.com') ||
+      rawText.includes('<!DOCTYPE') ||
+      rawText.includes('<html')
+    ) {
+      throw new Error(
+        'Google Apps Script mengembalikan halaman HTML, bukan JSON. Pastikan Deploy Web App: Execute as "Me" dan Who has access "Anyone".'
+      );
+    }
+    throw new Error('Respon Google Apps Script bukan JSON valid.');
+  }
+}
+
+async function directGasGetAll(url: string): Promise<{
+  menu: MenuItem[];
+  promo: PromoItem[];
+  transaksi: TransactionRecord[];
+  pengaturan: StoreSettings;
+}> {
+  const cleanUrl = url.trim();
+  if (!cleanUrl) throw new Error('URL Google Apps Script belum diisi.');
+  const sep = cleanUrl.includes('?') ? '&' : '?';
+  const res = await fetch(`${cleanUrl}${sep}action=getAll&_t=${Date.now()}`, {
+    method: 'GET',
+    redirect: 'follow',
+    cache: 'no-store',
+  });
+  const json = await safeParseGasResponse<{
+    status?: string;
+    message?: string;
+    data?: {
+      menu?: MenuItem[];
+      promo?: PromoItem[];
+      transaksi?: TransactionRecord[];
+      pengaturan?: Record<string, unknown>;
+    };
+  }>(res);
+  if (json.status === 'error' || !json.data) {
+    throw new Error(json.message || 'Gagal membaca Google Sheets.');
+  }
+  return {
+    menu: Array.isArray(json.data.menu) ? json.data.menu : [],
+    promo: Array.isArray(json.data.promo) ? json.data.promo : [],
+    transaksi: Array.isArray(json.data.transaksi) ? json.data.transaksi : [],
+    pengaturan: normalizeStoreSettings(json.data.pengaturan || {}, loadLocalSettings()),
+  };
+}
+
+async function directGasPost(
+  url: string,
+  payload: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  const cleanUrl = url.trim();
+  if (!cleanUrl) throw new Error('URL Google Apps Script belum diisi.');
+  const res = await fetch(cleanUrl, {
+    method: 'POST',
+    redirect: 'follow',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify(payload),
+  });
+  const json = await safeParseGasResponse<Record<string, unknown>>(res);
+  if (json.status === 'error') {
+    throw new Error(String(json.message || 'Gagal menyimpan ke Google Sheets.'));
+  }
+  return json;
 }
 
 export function broadcastLocalSync(reason: string = 'update'): void {
@@ -167,7 +396,7 @@ export function savePendingTransactions(txs: TransactionRecord[]): void {
 }
 
 interface QueuedOwnerMutation {
-  ownerPin: string;
+  auth: AuthHeadersContext;
   body: Record<string, unknown>;
 }
 
@@ -186,9 +415,9 @@ function savePendingMutations(items: QueuedOwnerMutation[]): void {
   localStorage.setItem(STORAGE_KEYS.PENDING_MUTATIONS, JSON.stringify(items));
 }
 
-function enqueuePendingMutation(ownerPin: string, body: Record<string, unknown>): void {
+function enqueuePendingMutation(auth: AuthHeadersContext, body: Record<string, unknown>): void {
   const existing = loadPendingMutations();
-  existing.push({ ownerPin, body });
+  existing.push({ auth, body });
   savePendingMutations(existing);
 }
 
@@ -196,7 +425,7 @@ export function loadLocalSettings(): StoreSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.SETTINGS);
     if (!raw) return DEFAULT_STORE_SETTINGS;
-    return { ...DEFAULT_STORE_SETTINGS, ...JSON.parse(raw) };
+    return normalizeStoreSettings(JSON.parse(raw) as Record<string, unknown>, DEFAULT_STORE_SETTINGS);
   } catch {
     return DEFAULT_STORE_SETTINGS;
   }
@@ -208,18 +437,37 @@ export function saveLocalSettings(settings: StoreSettings): void {
 }
 
 export function persistSnapshotLocally(snap: ServerSnapshot): void {
+  const normalizedSettings = normalizeStoreSettings(
+    (snap.pengaturan as unknown as Record<string, unknown>) || {},
+    DEFAULT_STORE_SETTINGS
+  );
   saveGasUrl(snap.gasUrl || '');
   saveLocalMenu(Array.isArray(snap.menu) ? snap.menu : []);
   saveLocalPromo(Array.isArray(snap.promo) ? snap.promo : []);
   saveLocalTransactions(Array.isArray(snap.transaksi) ? snap.transaksi : []);
-  saveLocalSettings({ ...DEFAULT_STORE_SETTINGS, ...(snap.pengaturan || {}) });
+  saveLocalSettings(normalizedSettings);
   if (snap.lastSync) {
     saveLastSyncTime(snap.lastSync);
   }
 }
 
+function buildAuthHeaders(auth: AuthHeadersContext): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (auth.ownerPinOverride) {
+    headers['X-Owner-Pin'] = auth.ownerPinOverride;
+  }
+  if (auth.accountSession) {
+    headers['X-Account-Id'] = auth.accountSession.accountId;
+    headers['X-Account-Pin'] = auth.accountSession.pin;
+  }
+  return headers;
+}
+
 export function subscribeServerStream(
-  onSnapshot: (snap: ServerSnapshot) => void
+  onSnapshot: (snap: ServerSnapshot) => void,
+  onStreamStatus?: (connected: boolean) => void
 ): () => void {
   if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
     return () => {};
@@ -228,28 +476,40 @@ export function subscribeServerStream(
   let es: EventSource | null = null;
   let closed = false;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let retryCount = 0;
 
   const connect = () => {
     if (closed) return;
     es = new EventSource('/api/sync/stream');
     es.addEventListener('state', (evt) => {
+      retryCount = 0;
+      onStreamStatus?.(true);
       try {
-        const snap = JSON.parse((evt as MessageEvent).data) as ServerSnapshot;
-        onSnapshot(snap);
+        const raw = JSON.parse((evt as MessageEvent).data) as ServerSnapshot;
+        onSnapshot({
+          ...raw,
+          pengaturan: normalizeStoreSettings(
+            (raw.pengaturan as unknown as Record<string, unknown>) || {},
+            DEFAULT_STORE_SETTINGS
+          ),
+        });
       } catch {
         // Ignore malformed frame
       }
     });
     es.onerror = () => {
+      onStreamStatus?.(false);
       if (es) {
         es.close();
         es = null;
       }
       if (!closed && !retryTimer) {
+        retryCount += 1;
+        const delayMs = Math.min(30000, 2500 * retryCount);
         retryTimer = setTimeout(() => {
           retryTimer = null;
           connect();
-        }, 2500);
+        }, delayMs);
       }
     };
   };
@@ -265,11 +525,21 @@ export function subscribeServerStream(
 
 export async function fetchServerState(): Promise<ServerSnapshot> {
   const res = await fetch('/api/pos/state', { cache: 'no-store' });
-  const json = (await res.json()) as { status: string; data?: ServerSnapshot; message?: string };
+  const json = await safeReadJsonResponse<{
+    status: string;
+    data?: ServerSnapshot;
+    message?: string;
+  }>(res);
   if (!res.ok || json.status === 'error' || !json.data) {
     throw new Error(json.message || 'Gagal memuat data dari server.');
   }
-  return json.data;
+  return {
+    ...json.data,
+    pengaturan: normalizeStoreSettings(
+      (json.data.pengaturan as unknown as Record<string, unknown>) || {},
+      DEFAULT_STORE_SETTINGS
+    ),
+  };
 }
 
 export async function flushOfflineQueues(): Promise<number> {
@@ -282,12 +552,10 @@ export async function flushOfflineQueues(): Promise<number> {
     try {
       const res = await fetch('/api/pos/action', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Owner-Pin': item.ownerPin,
-        },
+        headers: buildAuthHeaders(item.auth),
         body: JSON.stringify(item.body),
       });
+      await safeReadJsonResponse(res);
       if (!res.ok && res.status >= 500) {
         remainingMutations.push(...pendingMutations.slice(i));
         break;
@@ -313,6 +581,7 @@ export async function flushOfflineQueues(): Promise<number> {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ transaction: cleanTx }),
       });
+      await safeReadJsonResponse(res);
       if (!res.ok) {
         remainingTxs.push(tx);
       } else {
@@ -327,6 +596,57 @@ export async function flushOfflineQueues(): Promise<number> {
   return flushedCount;
 }
 
+export async function serverLoginAccount(
+  accountId: AccountId,
+  pin: string,
+  localSettings: StoreSettings
+): Promise<{
+  ok: boolean;
+  account?: AccountProfile;
+  snapshot?: ServerSnapshot;
+  message?: string;
+}> {
+  try {
+    const res = await fetch('/api/pos/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accountId, pin }),
+    });
+    const json = await safeReadJsonResponse<{
+      status: string;
+      account?: AccountProfile;
+      data?: ServerSnapshot;
+      message?: string;
+    }>(res);
+    if (res.ok && json.status === 'ok') {
+      return {
+        ok: true,
+        account: json.account,
+        snapshot: json.data
+          ? {
+              ...json.data,
+              pengaturan: normalizeStoreSettings(
+                (json.data.pengaturan as unknown as Record<string, unknown>) || {},
+                DEFAULT_STORE_SETTINGS
+              ),
+            }
+          : undefined,
+      };
+    }
+    return { ok: false, message: json.message || 'PIN akun salah.' };
+  } catch {
+    const target = localSettings.accounts[accountId];
+    if (!target) return { ok: false, message: 'Akun tidak ditemukan.' };
+    if (!target.aktif) {
+      return { ok: false, message: `${target.label} sedang dinonaktifkan oleh Owner.` };
+    }
+    if (pin.trim() === target.pin.trim()) {
+      return { ok: true, account: target };
+    }
+    return { ok: false, message: `PIN ${target.label} salah.` };
+  }
+}
+
 export async function serverVerifyOwnerPin(
   pin: string,
   localFallbackPin: string
@@ -337,7 +657,7 @@ export async function serverVerifyOwnerPin(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pin }),
     });
-    const json = (await res.json()) as { status: string; message?: string };
+    const json = await safeReadJsonResponse<{ status: string; message?: string }>(res);
     if (res.ok && json.status === 'ok') {
       return { ok: true };
     }
@@ -352,88 +672,182 @@ export async function serverVerifyOwnerPin(
 
 export async function serverSyncAll(options?: {
   gasUrl?: string;
-  ownerPin?: string;
+  auth?: AuthHeadersContext;
 }): Promise<{
   snapshot: ServerSnapshot;
   syncedPendingCount: number;
 }> {
-  const localFlushed = await flushOfflineQueues();
+  let localFlushed = 0;
+  try {
+    localFlushed = await flushOfflineQueues();
+  } catch {
+    localFlushed = 0;
+  }
 
-  if (options?.gasUrl !== undefined && options?.ownerPin) {
-    const res = await fetch('/api/pos/action', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Owner-Pin': options.ownerPin,
-      },
-      body: JSON.stringify({
-        action: 'testAndSync',
-        gasUrl: options.gasUrl.trim(),
-      }),
-    });
-    const json = (await res.json()) as {
+  try {
+    if (options?.gasUrl !== undefined && options?.auth) {
+      const res = await fetch('/api/pos/action', {
+        method: 'POST',
+        headers: buildAuthHeaders(options.auth),
+        body: JSON.stringify({
+          action: 'testAndSync',
+          gasUrl: options.gasUrl.trim(),
+        }),
+      });
+      const json = await safeReadJsonResponse<{
+        status: string;
+        message?: string;
+        syncedPendingCount?: number;
+        data?: ServerSnapshot;
+      }>(res);
+      if (!res.ok || json.status === 'error' || !json.data) {
+        throw new Error(json.message || 'Gagal menghubungi Web App URL.');
+      }
+      const normalizedData: ServerSnapshot = {
+        ...json.data,
+        pengaturan: normalizeStoreSettings(
+          (json.data.pengaturan as unknown as Record<string, unknown>) || {},
+          DEFAULT_STORE_SETTINGS
+        ),
+      };
+      persistSnapshotLocally(normalizedData);
+      return {
+        snapshot: normalizedData,
+        syncedPendingCount: (json.syncedPendingCount || 0) + localFlushed,
+      };
+    }
+
+    const res = await fetch('/api/pos/sync', { method: 'POST' });
+    const json = await safeReadJsonResponse<{
       status: string;
       message?: string;
       syncedPendingCount?: number;
       data?: ServerSnapshot;
-    };
+    }>(res);
     if (!res.ok || json.status === 'error' || !json.data) {
-      throw new Error(json.message || 'Gagal menghubungi Web App URL.');
+      throw new Error(json.message || 'Gagal menyinkronkan Google Sheets.');
     }
-    persistSnapshotLocally(json.data);
+    const normalizedData: ServerSnapshot = {
+      ...json.data,
+      pengaturan: normalizeStoreSettings(
+        (json.data.pengaturan as unknown as Record<string, unknown>) || {},
+        DEFAULT_STORE_SETTINGS
+      ),
+    };
+    persistSnapshotLocally(normalizedData);
     return {
-      snapshot: json.data,
+      snapshot: normalizedData,
       syncedPendingCount: (json.syncedPendingCount || 0) + localFlushed,
     };
-  }
+  } catch (err) {
+    // Fallback to direct Google Sheets sync when backend /api/* is unavailable (e.g. static preview)
+    if (err instanceof BackendUnavailableError || err instanceof TypeError) {
+      const targetUrl = (options?.gasUrl ?? getSavedGasUrl()).trim();
+      if (!targetUrl) {
+        throw new Error('URL Web App Google Apps Script belum diisi.');
+      }
+      const pending = loadPendingTransactions();
+      let directSynced = 0;
+      const remaining: TransactionRecord[] = [];
+      for (const tx of pending) {
+        try {
+          const cleanTx = { ...tx };
+          delete cleanTx.syncPending;
+          delete cleanTx.itemsSnapshot;
+          delete cleanTx.promoDiscountAmount;
+          delete cleanTx.manualDiscountAmount;
+          await directGasPost(targetUrl, { action: 'addTransaction', transaction: cleanTx });
+          directSynced += 1;
+        } catch {
+          remaining.push(tx);
+        }
+      }
+      savePendingTransactions(remaining);
 
-  const res = await fetch('/api/pos/sync', { method: 'POST' });
-  const json = (await res.json()) as {
-    status: string;
-    message?: string;
-    syncedPendingCount?: number;
-    data?: ServerSnapshot;
-  };
-  if (!res.ok || json.status === 'error' || !json.data) {
-    throw new Error(json.message || 'Gagal menyinkronkan Google Sheets.');
+      const remote = await directGasGetAll(targetUrl);
+      const mergedTx = [
+        ...remaining.map((t) => ({ ...t, syncPending: true })),
+        ...remote.transaksi.map((t) => ({ ...t, syncPending: false })),
+      ].filter((t, idx, arr) => arr.findIndex((x) => x.No_Invoice === t.No_Invoice) === idx);
+
+      const snapshot: ServerSnapshot = {
+        version: Date.now(),
+        gasUrl: targetUrl,
+        menu: remote.menu,
+        promo: remote.promo,
+        transaksi: mergedTx,
+        pengaturan: remote.pengaturan,
+        lastSync: new Date().toISOString(),
+      };
+      persistSnapshotLocally(snapshot);
+      return {
+        snapshot,
+        syncedPendingCount: directSynced + localFlushed,
+      };
+    }
+    throw err;
   }
-  persistSnapshotLocally(json.data);
-  return {
-    snapshot: json.data,
-    syncedPendingCount: (json.syncedPendingCount || 0) + localFlushed,
-  };
 }
 
 async function sendOwnerAction(
-  ownerPin: string,
+  auth: AuthHeadersContext,
   body: Record<string, unknown>
 ): Promise<{ synced: boolean; data?: ServerSnapshot }> {
   try {
     const res = await fetch('/api/pos/action', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Owner-Pin': ownerPin,
-      },
+      headers: buildAuthHeaders(auth),
       body: JSON.stringify(body),
     });
-    const json = (await res.json()) as {
+    const json = await safeReadJsonResponse<{
       status: string;
       synced?: boolean;
       message?: string;
       data?: ServerSnapshot;
-    };
+    }>(res);
     if (!res.ok || json.status === 'error') {
       throw new Error(json.message || 'Aksi ditolak server.');
     }
     if (json.data) {
-      persistSnapshotLocally(json.data);
+      const normalizedData: ServerSnapshot = {
+        ...json.data,
+        pengaturan: normalizeStoreSettings(
+          (json.data.pengaturan as unknown as Record<string, unknown>) || {},
+          DEFAULT_STORE_SETTINGS
+        ),
+      };
+      persistSnapshotLocally(normalizedData);
+      return { synced: true, data: normalizedData };
     }
-    return { synced: true, data: json.data };
+    return { synced: true };
   } catch (err) {
-    // Only queue locally on network/offline failure; propagate validation/PIN errors
+    if (err instanceof BackendUnavailableError) {
+      const url = getSavedGasUrl();
+      if (url && body.action !== 'setGasUrl') {
+        try {
+          const gasPayload =
+            body.action === 'saveSettings' && body.settings
+              ? {
+                  action: 'saveSettings',
+                  settings: serializeSettingsForSheets(body.settings as StoreSettings),
+                }
+              : body.action === 'saveAccounts'
+              ? {
+                  action: 'saveSettings',
+                  settings: serializeSettingsForSheets(loadLocalSettings()),
+                }
+              : body;
+          await directGasPost(url, gasPayload);
+          return { synced: true };
+        } catch {
+          enqueuePendingMutation(auth, body);
+          return { synced: false };
+        }
+      }
+      return { synced: Boolean(url) };
+    }
     if (err instanceof TypeError) {
-      enqueuePendingMutation(ownerPin, body);
+      enqueuePendingMutation(auth, body);
       return { synced: false };
     }
     throw err;
@@ -442,18 +856,18 @@ async function sendOwnerAction(
 
 export async function apiSaveMenu(
   item: MenuItem,
-  ownerPin: string
+  auth: AuthHeadersContext
 ): Promise<{ synced: boolean }> {
-  const res = await sendOwnerAction(ownerPin, { action: 'saveMenu', item });
+  const res = await sendOwnerAction(auth, { action: 'saveMenu', item });
   return { synced: res.synced };
 }
 
 export async function apiToggleMenuStatus(
   id: string,
   status: MenuStatus,
-  ownerPin: string
+  auth: AuthHeadersContext
 ): Promise<{ synced: boolean }> {
-  const res = await sendOwnerAction(ownerPin, {
+  const res = await sendOwnerAction(auth, {
     action: 'toggleMenuStatus',
     id,
     status,
@@ -463,26 +877,26 @@ export async function apiToggleMenuStatus(
 
 export async function apiDeleteMenu(
   id: string,
-  ownerPin: string
+  auth: AuthHeadersContext
 ): Promise<{ synced: boolean }> {
-  const res = await sendOwnerAction(ownerPin, { action: 'deleteMenu', id });
+  const res = await sendOwnerAction(auth, { action: 'deleteMenu', id });
   return { synced: res.synced };
 }
 
 export async function apiSavePromo(
   item: PromoItem,
-  ownerPin: string
+  auth: AuthHeadersContext
 ): Promise<{ synced: boolean }> {
-  const res = await sendOwnerAction(ownerPin, { action: 'savePromo', item });
+  const res = await sendOwnerAction(auth, { action: 'savePromo', item });
   return { synced: res.synced };
 }
 
 export async function apiTogglePromoStatus(
   id: string,
   status: PromoStatus,
-  ownerPin: string
+  auth: AuthHeadersContext
 ): Promise<{ synced: boolean }> {
-  const res = await sendOwnerAction(ownerPin, {
+  const res = await sendOwnerAction(auth, {
     action: 'togglePromoStatus',
     id,
     status,
@@ -492,28 +906,39 @@ export async function apiTogglePromoStatus(
 
 export async function apiDeletePromo(
   id: string,
-  ownerPin: string
+  auth: AuthHeadersContext
 ): Promise<{ synced: boolean }> {
-  const res = await sendOwnerAction(ownerPin, { action: 'deletePromo', id });
+  const res = await sendOwnerAction(auth, { action: 'deletePromo', id });
   return { synced: res.synced };
 }
 
 export async function apiSaveSettings(
   settings: StoreSettings,
-  ownerPin: string
+  auth: AuthHeadersContext
 ): Promise<{ synced: boolean }> {
-  const res = await sendOwnerAction(ownerPin, {
+  const res = await sendOwnerAction(auth, {
     action: 'saveSettings',
     settings,
   });
   return { synced: res.synced };
 }
 
+export async function apiSaveAccounts(
+  accounts: AccountsConfig,
+  auth: AuthHeadersContext
+): Promise<{ synced: boolean }> {
+  const res = await sendOwnerAction(auth, {
+    action: 'saveAccounts',
+    accounts,
+  });
+  return { synced: res.synced };
+}
+
 export async function apiSetGasUrl(
   gasUrl: string,
-  ownerPin: string
+  auth: AuthHeadersContext
 ): Promise<{ synced: boolean }> {
-  const res = await sendOwnerAction(ownerPin, {
+  const res = await sendOwnerAction(auth, {
     action: 'setGasUrl',
     gasUrl: gasUrl.trim(),
   });
@@ -548,19 +973,38 @@ export async function apiAddTransaction(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ transaction: cleanTx }),
     });
-    const json = (await res.json()) as {
+    const json = await safeReadJsonResponse<{
       status: string;
       synced?: boolean;
       data?: ServerSnapshot;
-    };
+    }>(res);
     if (!res.ok || json.status === 'error') {
       throw new Error('Server gagal menyimpan transaksi.');
     }
     if (json.data) {
-      persistSnapshotLocally(json.data);
+      const normalizedData: ServerSnapshot = {
+        ...json.data,
+        pengaturan: normalizeStoreSettings(
+          (json.data.pengaturan as unknown as Record<string, unknown>) || {},
+          DEFAULT_STORE_SETTINGS
+        ),
+      };
+      persistSnapshotLocally(normalizedData);
+      return { synced: true, data: normalizedData };
     }
-    return { synced: true, data: json.data };
-  } catch {
+    return { synced: true };
+  } catch (err) {
+    if (err instanceof BackendUnavailableError) {
+      const url = getSavedGasUrl();
+      if (url) {
+        try {
+          await directGasPost(url, { action: 'addTransaction', transaction: cleanTx });
+          return { synced: true };
+        } catch {
+          // Fall through to pending queue
+        }
+      }
+    }
     const pending = loadPendingTransactions();
     savePendingTransactions([{ ...tx, syncPending: true }, ...pending]);
     return { synced: false };

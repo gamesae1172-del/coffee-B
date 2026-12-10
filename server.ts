@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import dotenv from 'dotenv';
 import express from 'express';
@@ -11,6 +12,26 @@ type MenuCategory = 'Coffee' | 'Non-Coffee' | 'Snack';
 type MenuStatus = 'Aktif' | 'Habis';
 type DiscountType = 'Nominal' | 'Persentase';
 type PromoStatus = 'Aktif' | 'Nonaktif';
+type AccountId = 'owner' | 'kasir1' | 'kasir2';
+
+interface CashierPermissions {
+  kelolaMenuPromo: boolean;
+  lihatLaporan: boolean;
+  aksesPengaturan: boolean;
+  diskonManual: boolean;
+  editStruk: boolean;
+}
+
+interface AccountProfile {
+  id: AccountId;
+  label: string;
+  nama: string;
+  pin: string;
+  aktif: boolean;
+  permissions: CashierPermissions;
+}
+
+type AccountsConfig = Record<AccountId, AccountProfile>;
 
 interface MenuItem {
   ID_Menu: string;
@@ -51,10 +72,20 @@ interface TransactionRecord {
 }
 
 interface StoreSettings {
+  Nama_Toko: string;
   Logo_URL: string;
   Owner_PIN: string;
   Alamat_Toko: string;
+  Kontak_Toko: string;
+  Header_Struk: string;
   Footer_Struk: string;
+  Footer_Baris_2: string;
+  Tampilkan_Logo: boolean;
+  Tampilkan_Kasir: boolean;
+  Tampilkan_Pelanggan: boolean;
+  Lebar_Kertas: '58mm' | '80mm';
+  Auto_Print_Bluetooth: boolean;
+  accounts: AccountsConfig;
 }
 
 interface ServerState {
@@ -66,6 +97,51 @@ interface ServerState {
   pengaturan: StoreSettings;
   lastSync: string;
 }
+
+const DEFAULT_ACCOUNTS: AccountsConfig = {
+  owner: {
+    id: 'owner',
+    label: 'Akun Owner',
+    nama: 'Owner Coffee B',
+    pin: '1234',
+    aktif: true,
+    permissions: {
+      kelolaMenuPromo: true,
+      lihatLaporan: true,
+      aksesPengaturan: true,
+      diskonManual: true,
+      editStruk: true,
+    },
+  },
+  kasir1: {
+    id: 'kasir1',
+    label: 'Akun Kasir 1',
+    nama: 'Kasir 1',
+    pin: '1111',
+    aktif: true,
+    permissions: {
+      kelolaMenuPromo: false,
+      lihatLaporan: false,
+      aksesPengaturan: false,
+      diskonManual: true,
+      editStruk: true,
+    },
+  },
+  kasir2: {
+    id: 'kasir2',
+    label: 'Akun Kasir 2',
+    nama: 'Kasir 2',
+    pin: '2222',
+    aktif: true,
+    permissions: {
+      kelolaMenuPromo: false,
+      lihatLaporan: false,
+      aksesPengaturan: false,
+      diskonManual: true,
+      editStruk: true,
+    },
+  },
+};
 
 const DEFAULT_MENU: MenuItem[] = [
   { ID_Menu: 'MNU-001', Nama_Menu: 'Kopi Tubruk', Kategori: 'Coffee', Harga: 10000, Status_Aktif: 'Aktif' },
@@ -79,11 +155,126 @@ const DEFAULT_MENU: MenuItem[] = [
 ];
 
 const DEFAULT_SETTINGS: StoreSettings = {
+  Nama_Toko: 'COFFEE B',
   Logo_URL: '',
   Owner_PIN: '1234',
   Alamat_Toko: 'Coffee B · Jam Operasional 08.00 - 22.00 WIB',
+  Kontak_Toko: '',
+  Header_Struk: '',
   Footer_Struk: 'Terima kasih telah berkunjung ke Coffee B!',
+  Footer_Baris_2: '',
+  Tampilkan_Logo: true,
+  Tampilkan_Kasir: true,
+  Tampilkan_Pelanggan: true,
+  Lebar_Kertas: '58mm',
+  Auto_Print_Bluetooth: false,
+  accounts: DEFAULT_ACCOUNTS,
 };
+
+function parseBooleanValue(val: unknown, fallback: boolean): boolean {
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'string') {
+    const lower = val.trim().toLowerCase();
+    if (lower === 'true') return true;
+    if (lower === 'false') return false;
+  }
+  return fallback;
+}
+
+function normalizeAccountsConfig(
+  rawAccounts: unknown,
+  fallbackOwnerPin: string
+): AccountsConfig {
+  let parsed: Partial<Record<AccountId, Partial<AccountProfile>>> = {};
+  if (typeof rawAccounts === 'string') {
+    try {
+      parsed = JSON.parse(rawAccounts) as Partial<Record<AccountId, Partial<AccountProfile>>>;
+    } catch {
+      parsed = {};
+    }
+  } else if (rawAccounts && typeof rawAccounts === 'object') {
+    parsed = rawAccounts as Partial<Record<AccountId, Partial<AccountProfile>>>;
+  }
+
+  const normalizeOne = (id: AccountId): AccountProfile => {
+    const base = DEFAULT_ACCOUNTS[id];
+    const incoming = parsed[id] || {};
+    const perms = (incoming.permissions || {}) as Partial<CashierPermissions>;
+    const rawPin = String(incoming.pin || '').trim();
+    return {
+      id,
+      label: base.label,
+      nama: String(incoming.nama || base.nama).trim() || base.nama,
+      pin:
+        id === 'owner'
+          ? rawPin || fallbackOwnerPin || base.pin
+          : rawPin || base.pin,
+      aktif: id === 'owner' ? true : parseBooleanValue(incoming.aktif, base.aktif),
+      permissions:
+        id === 'owner'
+          ? { ...base.permissions }
+          : {
+              kelolaMenuPromo: parseBooleanValue(perms.kelolaMenuPromo, base.permissions.kelolaMenuPromo),
+              lihatLaporan: parseBooleanValue(perms.lihatLaporan, base.permissions.lihatLaporan),
+              aksesPengaturan: parseBooleanValue(perms.aksesPengaturan, base.permissions.aksesPengaturan),
+              diskonManual: parseBooleanValue(perms.diskonManual, base.permissions.diskonManual),
+              editStruk: parseBooleanValue(perms.editStruk, base.permissions.editStruk),
+            },
+    };
+  };
+
+  return {
+    owner: normalizeOne('owner'),
+    kasir1: normalizeOne('kasir1'),
+    kasir2: normalizeOne('kasir2'),
+  };
+}
+
+function normalizeSettings(raw: Record<string, unknown>, base?: StoreSettings): StoreSettings {
+  const ref = base || DEFAULT_SETTINGS;
+  const ownerPin = String(raw.Owner_PIN ?? ref.Owner_PIN ?? '1234').trim() || '1234';
+  const accountsSource = raw.accounts ?? raw.Akun_Config ?? ref.accounts;
+  const accounts = normalizeAccountsConfig(accountsSource, ownerPin);
+  // Keep Owner_PIN and accounts.owner.pin synchronized
+  const syncedOwnerPin = String(raw.Owner_PIN !== undefined ? ownerPin : accounts.owner.pin || ownerPin).trim() || '1234';
+  accounts.owner.pin = syncedOwnerPin;
+
+  return {
+    Nama_Toko: String(raw.Nama_Toko ?? ref.Nama_Toko).trim() || DEFAULT_SETTINGS.Nama_Toko,
+    Logo_URL: String(raw.Logo_URL ?? ref.Logo_URL).trim(),
+    Owner_PIN: syncedOwnerPin,
+    Alamat_Toko: String(raw.Alamat_Toko ?? ref.Alamat_Toko).trim() || DEFAULT_SETTINGS.Alamat_Toko,
+    Kontak_Toko: String(raw.Kontak_Toko ?? ref.Kontak_Toko).trim(),
+    Header_Struk: String(raw.Header_Struk ?? ref.Header_Struk).trim(),
+    Footer_Struk: String(raw.Footer_Struk ?? ref.Footer_Struk).trim() || DEFAULT_SETTINGS.Footer_Struk,
+    Footer_Baris_2: String(raw.Footer_Baris_2 ?? ref.Footer_Baris_2).trim(),
+    Tampilkan_Logo: parseBooleanValue(raw.Tampilkan_Logo, ref.Tampilkan_Logo),
+    Tampilkan_Kasir: parseBooleanValue(raw.Tampilkan_Kasir, ref.Tampilkan_Kasir),
+    Tampilkan_Pelanggan: parseBooleanValue(raw.Tampilkan_Pelanggan, ref.Tampilkan_Pelanggan),
+    Lebar_Kertas: raw.Lebar_Kertas === '80mm' ? '80mm' : ref.Lebar_Kertas === '80mm' && raw.Lebar_Kertas === undefined ? '80mm' : '58mm',
+    Auto_Print_Bluetooth: parseBooleanValue(raw.Auto_Print_Bluetooth, ref.Auto_Print_Bluetooth),
+    accounts,
+  };
+}
+
+function serializeSettingsForSheets(s: StoreSettings): Record<string, string> {
+  return {
+    Nama_Toko: s.Nama_Toko,
+    Logo_URL: s.Logo_URL,
+    Owner_PIN: s.Owner_PIN,
+    Alamat_Toko: s.Alamat_Toko,
+    Kontak_Toko: s.Kontak_Toko,
+    Header_Struk: s.Header_Struk,
+    Footer_Struk: s.Footer_Struk,
+    Footer_Baris_2: s.Footer_Baris_2,
+    Tampilkan_Logo: String(s.Tampilkan_Logo),
+    Tampilkan_Kasir: String(s.Tampilkan_Kasir),
+    Tampilkan_Pelanggan: String(s.Tampilkan_Pelanggan),
+    Lebar_Kertas: s.Lebar_Kertas,
+    Auto_Print_Bluetooth: String(s.Auto_Print_Bluetooth),
+    Akun_Config: JSON.stringify(s.accounts),
+  };
+}
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
 const STATE_FILE = path.resolve(DATA_DIR, 'coffeeb-state.json');
@@ -108,10 +299,10 @@ function loadInitialState(): ServerState {
         menu: Array.isArray(parsed.menu) ? parsed.menu : DEFAULT_MENU,
         promo: Array.isArray(parsed.promo) ? parsed.promo : [],
         transaksi: Array.isArray(parsed.transaksi) ? parsed.transaksi : [],
-        pengaturan: {
-          ...DEFAULT_SETTINGS,
-          ...(parsed.pengaturan || {}),
-        },
+        pengaturan: normalizeSettings(
+          (parsed.pengaturan as unknown as Record<string, unknown>) || {},
+          DEFAULT_SETTINGS
+        ),
         lastSync: typeof parsed.lastSync === 'string' ? parsed.lastSync : '',
       };
     }
@@ -124,7 +315,7 @@ function loadInitialState(): ServerState {
     menu: [...DEFAULT_MENU],
     promo: [],
     transaksi: [],
-    pengaturan: { ...DEFAULT_SETTINGS },
+    pengaturan: normalizeSettings({}, DEFAULT_SETTINGS),
     lastSync: '',
   };
 }
@@ -194,25 +385,107 @@ function validateGasUrl(rawUrl: string): string {
   if (host !== 'script.google.com' && host !== 'script.googleusercontent.com') {
     throw new Error('URL harus berasal dari domain script.google.com.');
   }
+  if (!parsed.pathname.includes('/macros/')) {
+    throw new Error(
+      'URL harus berupa Web App URL (/macros/s/.../exec) dari menu Deploy > Web app, bukan URL editor Apps Script.'
+    );
+  }
   return parsed.toString();
 }
 
-function verifyOwnerPin(providedPin: string): boolean {
-  const expected = String(state.pengaturan.Owner_PIN || '1234').trim();
-  const actual = String(providedPin || '').trim();
-  const bufA = Buffer.from(expected, 'utf8');
-  const bufB = Buffer.from(actual, 'utf8');
-  if (bufA.length !== bufB.length) {
-    return false;
+async function safeParseGasResponse<T>(res: globalThis.Response, contextLabel: string): Promise<T> {
+  const rawText = await res.text();
+  if (!res.ok) {
+    if (rawText.includes('The page could not be found') || res.status === 404) {
+      throw new Error(
+        'URL Web App Google Apps Script tidak ditemukan (404). Pastikan URL diakhiri /exec dan deploy diset ke Anyone.'
+      );
+    }
+    throw new Error(`HTTP ${res.status}: ${contextLabel}.`);
   }
+  try {
+    return JSON.parse(rawText) as T;
+  } catch {
+    if (rawText.includes('The page could not be found') || rawText.includes('The page cannot be found')) {
+      throw new Error(
+        'URL Web App Google Apps Script tidak ditemukan. Pastikan menyalin Web App URL (/exec), bukan URL editor.'
+      );
+    }
+    if (
+      rawText.includes('accounts.google.com') ||
+      rawText.includes('<!DOCTYPE') ||
+      rawText.includes('<html')
+    ) {
+      throw new Error(
+        'Google Apps Script mengembalikan halaman login/HTML, bukan JSON. Pastikan Deploy > Web app diset: Execute as "Me" dan Who has access "Anyone".'
+      );
+    }
+    throw new Error(`Respon Google Apps Script bukan JSON valid (${rawText.slice(0, 80)}).`);
+  }
+}
+
+function timingSafeMatch(expected: string, actual: string): boolean {
+  const bufA = Buffer.from(expected.trim(), 'utf8');
+  const bufB = Buffer.from(actual.trim(), 'utf8');
+  if (bufA.length !== bufB.length) return false;
   return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function verifyOwnerPin(providedPin: string): boolean {
+  const expected = String(state.pengaturan.accounts.owner.pin || state.pengaturan.Owner_PIN || '1234');
+  return timingSafeMatch(expected, String(providedPin || ''));
+}
+
+function verifyAccountCredentials(accountId: AccountId, pin: string): AccountProfile | null {
+  const account = state.pengaturan.accounts[accountId];
+  if (!account || !account.aktif) return null;
+  if (!timingSafeMatch(account.pin, pin)) return null;
+  return account;
+}
+
+function authorizeAction(
+  req: Request,
+  requiredPermission?: keyof CashierPermissions,
+  ownerOnly: boolean = false
+): { ok: boolean; isOwner: boolean; message?: string } {
+  const ownerPinHeader = String(req.header('x-owner-pin') || '');
+  if (ownerPinHeader && verifyOwnerPin(ownerPinHeader)) {
+    return { ok: true, isOwner: true };
+  }
+
+  const accountIdRaw = String(req.header('x-account-id') || '') as AccountId;
+  const accountPinRaw = String(req.header('x-account-pin') || '');
+  if (accountIdRaw === 'owner' && verifyOwnerPin(accountPinRaw)) {
+    return { ok: true, isOwner: true };
+  }
+
+  if (ownerOnly) {
+    return { ok: false, isOwner: false, message: 'Aksi ini hanya dapat dilakukan oleh Akun Owner.' };
+  }
+
+  if (accountIdRaw === 'kasir1' || accountIdRaw === 'kasir2') {
+    const profile = verifyAccountCredentials(accountIdRaw, accountPinRaw);
+    if (!profile) {
+      return { ok: false, isOwner: false, message: 'Akun kasir nonaktif atau PIN salah.' };
+    }
+    if (requiredPermission && !profile.permissions[requiredPermission]) {
+      return {
+        ok: false,
+        isOwner: false,
+        message: 'Akun ini tidak memiliki hak akses. Hubungi Akun Owner.',
+      };
+    }
+    return { ok: true, isOwner: false };
+  }
+
+  return { ok: false, isOwner: false, message: 'PIN Owner atau hak akses tidak valid.' };
 }
 
 async function gasGetAll(url: string): Promise<{
   menu: MenuItem[];
   promo: PromoItem[];
   transaksi: TransactionRecord[];
-  pengaturan: Partial<StoreSettings>;
+  pengaturan: Record<string, unknown>;
 }> {
   const validated = validateGasUrl(url);
   if (!validated) {
@@ -225,19 +498,16 @@ async function gasGetAll(url: string): Promise<{
     redirect: 'follow',
     cache: 'no-store',
   });
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status}: Gagal membaca Google Sheets.`);
-  }
-  const json = (await res.json()) as {
+  const json = await safeParseGasResponse<{
     status?: string;
     message?: string;
     data?: {
       menu?: MenuItem[];
       promo?: PromoItem[];
       transaksi?: TransactionRecord[];
-      pengaturan?: Partial<StoreSettings>;
+      pengaturan?: Record<string, unknown>;
     };
-  };
+  }>(res, 'Gagal membaca Google Sheets');
   if (json.status === 'error' || !json.data) {
     throw new Error(json.message || 'Respon Google Apps Script tidak valid.');
   }
@@ -262,10 +532,10 @@ async function gasPost(url: string, payload: Record<string, unknown>): Promise<R
     },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status}: Gagal mengirim ke Google Sheets.`);
-  }
-  const json = (await res.json()) as Record<string, unknown>;
+  const json = await safeParseGasResponse<Record<string, unknown>>(
+    res,
+    'Gagal mengirim ke Google Sheets'
+  );
   if (json.status === 'error') {
     throw new Error(String(json.message || 'Gagal menyimpan ke Google Sheets.'));
   }
@@ -300,7 +570,6 @@ async function syncWithGoogleSheets(options?: {
 
   isSyncingSheets = true;
   try {
-    // Flush any transactions queued while Sheets was unreachable
     let syncedPendingCount = 0;
     const pendingTxs = state.transaksi.filter((t) => t.syncPending);
     const syncedInvoices = new Set<string>();
@@ -323,10 +592,7 @@ async function syncWithGoogleSheets(options?: {
     }
 
     const remote = await gasGetAll(targetUrl);
-    const nextSettings: StoreSettings = {
-      ...DEFAULT_SETTINGS,
-      ...remote.pengaturan,
-    };
+    const nextSettings = normalizeSettings(remote.pengaturan || {}, state.pengaturan);
 
     const stillPending = state.transaksi.filter((t) => t.syncPending);
     const mergedTx = [
@@ -421,7 +687,7 @@ function normalizeTransaction(raw: Partial<TransactionRecord>): TransactionRecor
     Shift: String(raw.Shift || ''),
     Nama_Kasir: String(raw.Nama_Kasir || ''),
     Tipe_Pesanan: String(raw.Tipe_Pesanan || 'Dine-In'),
-    Meja_Area: String(raw.Meja_Area || ''),
+    Meja_Area: String(raw.Meja_Area || '-'),
     Detail_Item: String(raw.Detail_Item || ''),
     Total_Qty: Number(raw.Total_Qty || 0),
     Subtotal: Number(raw.Subtotal || 0),
@@ -439,7 +705,6 @@ async function startServer(): Promise<void> {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
-  // SSE Real-Time Stream for all connected cashiers & owners
   app.get('/api/sync/stream', (req: Request, res: Response) => {
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -467,6 +732,31 @@ async function startServer(): Promise<void> {
 
   app.get('/api/pos/state', (_req: Request, res: Response) => {
     res.json({ status: 'ok', data: getPublicState() });
+  });
+
+  app.post('/api/pos/login', (req: Request, res: Response) => {
+    const body = (req.body || {}) as { accountId?: string; pin?: string };
+    const accountId = body.accountId as AccountId;
+    if (accountId !== 'owner' && accountId !== 'kasir1' && accountId !== 'kasir2') {
+      res.status(400).json({ status: 'error', message: 'Akun tidak valid. Hanya tersedia 3 akun.' });
+      return;
+    }
+    const target = state.pengaturan.accounts[accountId];
+    if (!target.aktif) {
+      res.status(403).json({
+        status: 'error',
+        message: `${target.label} sedang dinonaktifkan oleh Owner.`,
+      });
+      return;
+    }
+    if (!timingSafeMatch(target.pin, String(body.pin || ''))) {
+      res.status(401).json({
+        status: 'error',
+        message: `PIN ${target.label} salah.`,
+      });
+      return;
+    }
+    res.json({ status: 'ok', account: target, data: getPublicState() });
   });
 
   app.post('/api/pos/verify-pin', (req: Request, res: Response) => {
@@ -509,7 +799,6 @@ async function startServer(): Promise<void> {
       const body = req.body as { transaction?: Partial<TransactionRecord> };
       const tx = normalizeTransaction(body?.transaction || {});
 
-      // Idempotent insert by No_Invoice
       const exists = state.transaksi.some((t) => t.No_Invoice === tx.No_Invoice);
       if (!exists) {
         state.transaksi = [{ ...tx, syncPending: Boolean(state.gasUrl) }, ...state.transaksi];
@@ -551,14 +840,33 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/pos/action', async (req: Request, res: Response) => {
-    const providedPin = String(req.header('x-owner-pin') || (req.body as { ownerPin?: string })?.ownerPin || '');
-    if (!verifyOwnerPin(providedPin)) {
-      res.status(401).json({ status: 'error', message: 'PIN Owner diperlukan atau salah.' });
+    const body = (req.body || {}) as Record<string, unknown>;
+    const action = String(body.action || '');
+
+    const isMenuPromoAction =
+      action === 'saveMenu' ||
+      action === 'toggleMenuStatus' ||
+      action === 'deleteMenu' ||
+      action === 'savePromo' ||
+      action === 'togglePromoStatus' ||
+      action === 'deletePromo';
+
+    const isSettingsAction =
+      action === 'saveSettings' || action === 'setGasUrl' || action === 'testAndSync';
+
+    const isAccountsAction = action === 'saveAccounts';
+
+    const authCheck = authorizeAction(
+      req,
+      isMenuPromoAction ? 'kelolaMenuPromo' : isSettingsAction ? 'aksesPengaturan' : undefined,
+      isAccountsAction
+    );
+
+    if (!authCheck.ok) {
+      res.status(401).json({ status: 'error', message: authCheck.message });
       return;
     }
 
-    const body = (req.body || {}) as Record<string, unknown>;
-    const action = String(body.action || '');
     lastMutationAt = Date.now();
     activeMutationCount += 1;
 
@@ -700,16 +1008,40 @@ async function startServer(): Promise<void> {
       }
 
       if (action === 'saveSettings') {
-        const rawSettings = (body.settings as Partial<StoreSettings>) || {};
+        const rawSettings = ((body.settings as Record<string, unknown>) || {});
+        // Prevent non-owner from modifying accounts or Owner PIN even if they have aksesPengaturan
+        if (!authCheck.isOwner) {
+          delete rawSettings.accounts;
+          delete rawSettings.Owner_PIN;
+        }
+        const nextSettings = normalizeSettings(rawSettings, state.pengaturan);
+        state.pengaturan = nextSettings;
+        bumpVersionAndBroadcast();
+
+        let synced = false;
+        if (state.gasUrl) {
+          try {
+            await gasPost(state.gasUrl, {
+              action: 'saveSettings',
+              settings: serializeSettingsForSheets(nextSettings),
+            });
+            state.lastSync = new Date().toISOString();
+            persistState();
+            synced = true;
+          } catch {
+            synced = false;
+          }
+        }
+        res.json({ status: 'ok', synced, data: getPublicState() });
+        return;
+      }
+
+      if (action === 'saveAccounts') {
+        const nextAccounts = normalizeAccountsConfig(body.accounts, state.pengaturan.Owner_PIN);
         const nextSettings: StoreSettings = {
-          Logo_URL: String(rawSettings.Logo_URL ?? state.pengaturan.Logo_URL).trim(),
-          Owner_PIN: String(rawSettings.Owner_PIN || state.pengaturan.Owner_PIN || '1234').trim() || '1234',
-          Alamat_Toko:
-            String(rawSettings.Alamat_Toko ?? state.pengaturan.Alamat_Toko).trim() ||
-            DEFAULT_SETTINGS.Alamat_Toko,
-          Footer_Struk:
-            String(rawSettings.Footer_Struk ?? state.pengaturan.Footer_Struk).trim() ||
-            DEFAULT_SETTINGS.Footer_Struk,
+          ...state.pengaturan,
+          Owner_PIN: nextAccounts.owner.pin,
+          accounts: nextAccounts,
         };
         state.pengaturan = nextSettings;
         bumpVersionAndBroadcast();
@@ -717,7 +1049,10 @@ async function startServer(): Promise<void> {
         let synced = false;
         if (state.gasUrl) {
           try {
-            await gasPost(state.gasUrl, { action: 'saveSettings', settings: nextSettings });
+            await gasPost(state.gasUrl, {
+              action: 'saveSettings',
+              settings: serializeSettingsForSheets(nextSettings),
+            });
             state.lastSync = new Date().toISOString();
             persistState();
             synced = true;
@@ -768,8 +1103,6 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Periodic background sync from Google Sheets while clients are connected
-  // so direct edits in the Google Sheet propagate automatically to all devices.
   setInterval(() => {
     if (!state.gasUrl || sseClients.size === 0) return;
     if (activeMutationCount > 0 || isSyncingSheets) return;
@@ -779,10 +1112,41 @@ async function startServer(): Promise<void> {
     });
   }, 4000);
 
+  const httpServer = http.createServer(app);
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      plugins: hmrDisabled
+        ? [
+            {
+              name: 'disable-hmr-client-ws',
+              enforce: 'post' as const,
+              transform(code: string, id: string) {
+                if (
+                  id.includes('vite/dist/client/client.mjs') &&
+                  code.includes('const createWebSocketModuleRunnerTransport = (options) => {')
+                ) {
+                  return {
+                    code: code.replace(
+                      'const createWebSocketModuleRunnerTransport = (options) => {',
+                      'const createWebSocketModuleRunnerTransport = () => ({ async connect() {}, async disconnect() {}, send() {} }); const _unusedCreateWebSocketModuleRunnerTransport = (options) => {',
+                    ),
+                    map: null,
+                  };
+                }
+                return null;
+              },
+            },
+          ]
+        : [],
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        hmr: !hmrDisabled,
+        ws: hmrDisabled ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -799,7 +1163,7 @@ async function startServer(): Promise<void> {
   }
 
   const port = Number(process.env.PORT) || 3000;
-  app.listen(port, '0.0.0.0', () => {
+  httpServer.listen(port, '0.0.0.0', () => {
     console.log(`Coffee B POS server running on http://0.0.0.0:${port}`);
   });
 }
