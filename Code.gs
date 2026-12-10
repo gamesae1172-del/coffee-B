@@ -199,6 +199,12 @@ function doPost(e) {
       return jsonResponse_({ status: 'ok', settings: getSettingsMap_() });
     }
 
+    if (action === 'syncPushAll') {
+      syncPushAll_(payload);
+      SpreadsheetApp.flush();
+      return jsonResponse_({ status: 'ok', data: getAllData_() });
+    }
+
     return jsonResponse_({ status: 'error', message: 'Action tidak dikenali: ' + action });
   } catch (err) {
     return jsonResponse_({
@@ -315,7 +321,9 @@ function upsertMenu_(item) {
 
   for (let i = 1; i < values.length; i++) {
     if (String(values[i][0] || '').trim() === id) {
-      sheet.getRange(i + 1, 1, 1, row.length).setValues([row]);
+      const targetRange = sheet.getRange(i + 1, 1, 1, row.length);
+      sheet.getRange(i + 1, 1, 1, 3).setNumberFormat('@');
+      targetRange.setValues([row]);
       return {
         ID_Menu: row[0],
         Nama_Menu: row[1],
@@ -326,7 +334,9 @@ function upsertMenu_(item) {
     }
   }
 
-  sheet.appendRow(row);
+  const nextRow = sheet.getLastRow() + 1;
+  sheet.getRange(nextRow, 1, 1, 3).setNumberFormat('@');
+  sheet.getRange(nextRow, 1, 1, row.length).setValues([row]);
   return {
     ID_Menu: row[0],
     Nama_Menu: row[1],
@@ -372,7 +382,9 @@ function upsertPromo_(item) {
 
   for (let i = 1; i < values.length; i++) {
     if (String(values[i][0] || '').trim() === id) {
-      sheet.getRange(i + 1, 1, 1, row.length).setValues([row]);
+      const targetRange = sheet.getRange(i + 1, 1, 1, row.length);
+      sheet.getRange(i + 1, 1, 1, 3).setNumberFormat('@');
+      targetRange.setValues([row]);
       return {
         ID_Promo: row[0],
         Kode_Promo: row[1],
@@ -385,7 +397,9 @@ function upsertPromo_(item) {
     }
   }
 
-  sheet.appendRow(row);
+  const nextRow = sheet.getLastRow() + 1;
+  sheet.getRange(nextRow, 1, 1, 3).setNumberFormat('@');
+  sheet.getRange(nextRow, 1, 1, row.length).setValues([row]);
   return {
     ID_Promo: row[0],
     Kode_Promo: row[1],
@@ -482,11 +496,71 @@ function saveSettings_(settings) {
   Object.keys(settings).forEach((key) => {
     const val = settings[key] === undefined || settings[key] === null ? '' : String(settings[key]);
     if (rowMap[key]) {
-      sheet.getRange(rowMap[key], 2).setValue(val);
+      const cell = sheet.getRange(rowMap[key], 2);
+      cell.setNumberFormat('@');
+      cell.setValue(val);
     } else {
-      sheet.appendRow([key, val]);
+      const nextRow = sheet.getLastRow() + 1;
+      sheet.getRange(nextRow, 1, 1, 2).setNumberFormat('@');
+      sheet.getRange(nextRow, 1, 1, 2).setValues([[key, val]]);
     }
   });
+}
+
+function syncPushAll_(payload) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+
+  if (Array.isArray(payload.menu)) {
+    const menuSheet = getOrCreateSheet_(ss, SHEET_NAMES.MENU, HEADERS.MENU);
+    const lastRow = menuSheet.getLastRow();
+    if (lastRow > 1) {
+      menuSheet.getRange(2, 1, lastRow - 1, HEADERS.MENU.length).clearContent();
+    }
+    if (payload.menu.length > 0) {
+      const rows = payload.menu.map((item) => [
+        item.ID_Menu ? String(item.ID_Menu).trim() : 'MNU-' + Utilities.getUuid().slice(0, 6).toUpperCase(),
+        String(item.Nama_Menu || ''),
+        String(item.Kategori || 'Coffee'),
+        Number(item.Harga || 0),
+        item.Status_Aktif === 'Habis' ? 'Habis' : 'Aktif',
+      ]);
+      menuSheet.getRange(2, 1, rows.length, 3).setNumberFormat('@');
+      menuSheet.getRange(2, 1, rows.length, HEADERS.MENU.length).setValues(rows);
+    }
+  }
+
+  if (Array.isArray(payload.promo)) {
+    const promoSheet = getOrCreateSheet_(ss, SHEET_NAMES.PROMO, HEADERS.PROMO);
+    const lastRow = promoSheet.getLastRow();
+    if (lastRow > 1) {
+      promoSheet.getRange(2, 1, lastRow - 1, HEADERS.PROMO.length).clearContent();
+    }
+    if (payload.promo.length > 0) {
+      const rows = payload.promo.map((item) => [
+        item.ID_Promo ? String(item.ID_Promo).trim() : 'PRM-' + Utilities.getUuid().slice(0, 6).toUpperCase(),
+        String(item.Kode_Promo || '').toUpperCase(),
+        String(item.Nama_Promo || ''),
+        item.Tipe_Diskon === 'Persentase' ? 'Persentase' : 'Nominal',
+        Number(item.Nilai_Diskon || 0),
+        Number(item.Min_Belanja || 0),
+        item.Status_Aktif === 'Nonaktif' ? 'Nonaktif' : 'Aktif',
+      ]);
+      promoSheet.getRange(2, 1, rows.length, 3).setNumberFormat('@');
+      promoSheet.getRange(2, 1, rows.length, HEADERS.PROMO.length).setValues(rows);
+    }
+  }
+
+  if (payload.settings && typeof payload.settings === 'object') {
+    saveSettings_(payload.settings);
+  }
+
+  if (Array.isArray(payload.transactions)) {
+    payload.transactions.forEach((tx) => {
+      if (tx && tx.No_Invoice) {
+        appendTransaction_(tx);
+      }
+    });
+  }
 }
 
 function jsonResponse_(obj) {

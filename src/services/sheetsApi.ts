@@ -24,18 +24,21 @@ export const STORAGE_KEYS = {
   PENDING_MUTATIONS: 'coffeeb_pending_mutations',
   SETTINGS: 'coffeeb_settings',
   LAST_SYNC: 'coffeeb_last_sync',
+  HAS_LOCAL_EDITS: 'coffeeb_has_local_edits',
 };
 
 const SYNC_CHANNEL_NAME = 'coffeeb_pos_sync';
 
 export interface ServerSnapshot {
   version: number;
+  initialized?: boolean;
   gasUrl: string;
   menu: MenuItem[];
   promo: PromoItem[];
   transaksi: TransactionRecord[];
   pengaturan: StoreSettings;
   lastSync: string;
+  pendingMasterSyncCount?: number;
 }
 
 export interface AuthHeadersContext {
@@ -122,14 +125,33 @@ export function normalizeStoreSettings(
   accounts.owner.pin = syncedOwnerPin;
 
   return {
-    Nama_Toko: String(raw.Nama_Toko ?? ref.Nama_Toko).trim() || DEFAULT_STORE_SETTINGS.Nama_Toko,
-    Logo_URL: String(raw.Logo_URL ?? ref.Logo_URL).trim(),
+    Nama_Toko:
+      raw.Nama_Toko !== undefined
+        ? String(raw.Nama_Toko).trim() || DEFAULT_STORE_SETTINGS.Nama_Toko
+        : ref.Nama_Toko,
+    Logo_URL:
+      raw.Logo_URL !== undefined ? String(raw.Logo_URL).trim() : ref.Logo_URL,
     Owner_PIN: syncedOwnerPin,
-    Alamat_Toko: String(raw.Alamat_Toko ?? ref.Alamat_Toko).trim() || DEFAULT_STORE_SETTINGS.Alamat_Toko,
-    Kontak_Toko: String(raw.Kontak_Toko ?? ref.Kontak_Toko).trim(),
-    Header_Struk: String(raw.Header_Struk ?? ref.Header_Struk).trim(),
-    Footer_Struk: String(raw.Footer_Struk ?? ref.Footer_Struk).trim() || DEFAULT_STORE_SETTINGS.Footer_Struk,
-    Footer_Baris_2: String(raw.Footer_Baris_2 ?? ref.Footer_Baris_2).trim(),
+    Alamat_Toko:
+      raw.Alamat_Toko !== undefined
+        ? String(raw.Alamat_Toko).trim()
+        : ref.Alamat_Toko,
+    Kontak_Toko:
+      raw.Kontak_Toko !== undefined
+        ? String(raw.Kontak_Toko).trim()
+        : ref.Kontak_Toko,
+    Header_Struk:
+      raw.Header_Struk !== undefined
+        ? String(raw.Header_Struk).trim()
+        : ref.Header_Struk,
+    Footer_Struk:
+      raw.Footer_Struk !== undefined
+        ? String(raw.Footer_Struk).trim()
+        : ref.Footer_Struk,
+    Footer_Baris_2:
+      raw.Footer_Baris_2 !== undefined
+        ? String(raw.Footer_Baris_2).trim()
+        : ref.Footer_Baris_2,
     Tampilkan_Logo: parseBooleanValue(raw.Tampilkan_Logo, ref.Tampilkan_Logo),
     Tampilkan_Kasir: parseBooleanValue(raw.Tampilkan_Kasir, ref.Tampilkan_Kasir),
     Tampilkan_Pelanggan: parseBooleanValue(raw.Tampilkan_Pelanggan, ref.Tampilkan_Pelanggan),
@@ -436,6 +458,18 @@ export function saveLocalSettings(settings: StoreSettings): void {
   broadcastLocalSync('settings');
 }
 
+export function hasLocalMasterEdits(): boolean {
+  return localStorage.getItem(STORAGE_KEYS.HAS_LOCAL_EDITS) === 'true';
+}
+
+export function setHasLocalMasterEdits(flag: boolean): void {
+  if (flag) {
+    localStorage.setItem(STORAGE_KEYS.HAS_LOCAL_EDITS, 'true');
+  } else {
+    localStorage.removeItem(STORAGE_KEYS.HAS_LOCAL_EDITS);
+  }
+}
+
 export function persistSnapshotLocally(snap: ServerSnapshot): void {
   const normalizedSettings = normalizeStoreSettings(
     (snap.pengaturan as unknown as Record<string, unknown>) || {},
@@ -448,6 +482,9 @@ export function persistSnapshotLocally(snap: ServerSnapshot): void {
   saveLocalSettings(normalizedSettings);
   if (snap.lastSync) {
     saveLastSyncTime(snap.lastSync);
+  }
+  if (snap.pendingMasterSyncCount === 0 && snap.lastSync) {
+    setHasLocalMasterEdits(false);
   }
 }
 
@@ -614,6 +651,7 @@ export async function serverLoginAccount(
     });
     const json = await safeReadJsonResponse<{
       status: string;
+      initialized?: boolean;
       account?: AccountProfile;
       data?: ServerSnapshot;
       message?: string;
@@ -632,6 +670,12 @@ export async function serverLoginAccount(
             }
           : undefined,
       };
+    }
+    if (json.initialized === false && hasLocalMasterEdits()) {
+      const localTarget = localSettings.accounts[accountId];
+      if (localTarget && localTarget.aktif && pin.trim() === localTarget.pin.trim()) {
+        return { ok: true, account: localTarget };
+      }
     }
     return { ok: false, message: json.message || 'PIN akun salah.' };
   } catch {
@@ -692,6 +736,7 @@ export async function serverSyncAll(options?: {
         body: JSON.stringify({
           action: 'testAndSync',
           gasUrl: options.gasUrl.trim(),
+          pushLocalEdits: hasLocalMasterEdits(),
         }),
       });
       const json = await safeReadJsonResponse<{
@@ -710,6 +755,7 @@ export async function serverSyncAll(options?: {
           DEFAULT_STORE_SETTINGS
         ),
       };
+      setHasLocalMasterEdits(false);
       persistSnapshotLocally(normalizedData);
       return {
         snapshot: normalizedData,
@@ -764,6 +810,30 @@ export async function serverSyncAll(options?: {
       }
       savePendingTransactions(remaining);
 
+      if (hasLocalMasterEdits()) {
+        try {
+          await directGasPost(targetUrl, {
+            action: 'syncPushAll',
+            menu: loadLocalMenu(),
+            promo: loadLocalPromo(),
+            settings: serializeSettingsForSheets(loadLocalSettings()),
+          });
+          setHasLocalMasterEdits(false);
+        } catch {
+          // If older Code.gs without syncPushAll, push granularly
+          for (const m of loadLocalMenu()) {
+            await directGasPost(targetUrl, { action: 'saveMenu', item: m }).catch(() => {});
+          }
+          for (const p of loadLocalPromo()) {
+            await directGasPost(targetUrl, { action: 'savePromo', item: p }).catch(() => {});
+          }
+          await directGasPost(targetUrl, {
+            action: 'saveSettings',
+            settings: serializeSettingsForSheets(loadLocalSettings()),
+          }).catch(() => {});
+        }
+      }
+
       const remote = await directGasGetAll(targetUrl);
       const mergedTx = [
         ...remaining.map((t) => ({ ...t, syncPending: true })),
@@ -772,12 +842,14 @@ export async function serverSyncAll(options?: {
 
       const snapshot: ServerSnapshot = {
         version: Date.now(),
+        initialized: true,
         gasUrl: targetUrl,
         menu: remote.menu,
         promo: remote.promo,
         transaksi: mergedTx,
         pengaturan: remote.pengaturan,
         lastSync: new Date().toISOString(),
+        pendingMasterSyncCount: 0,
       };
       persistSnapshotLocally(snapshot);
       return {
@@ -817,9 +889,13 @@ async function sendOwnerAction(
         ),
       };
       persistSnapshotLocally(normalizedData);
-      return { synced: true, data: normalizedData };
+      const isSynced = json.synced !== false;
+      if (!isSynced) {
+        setHasLocalMasterEdits(true);
+      }
+      return { synced: isSynced, data: normalizedData };
     }
-    return { synced: true };
+    return { synced: json.synced !== false };
   } catch (err) {
     if (err instanceof BackendUnavailableError) {
       const url = getSavedGasUrl();
@@ -840,15 +916,205 @@ async function sendOwnerAction(
           await directGasPost(url, gasPayload);
           return { synced: true };
         } catch {
+          setHasLocalMasterEdits(true);
           enqueuePendingMutation(auth, body);
           return { synced: false };
         }
       }
+      setHasLocalMasterEdits(true);
       return { synced: Boolean(url) };
     }
     if (err instanceof TypeError) {
+      setHasLocalMasterEdits(true);
       enqueuePendingMutation(auth, body);
       return { synced: false };
+    }
+    throw err;
+  }
+}
+
+export async function apiBootstrapSheets(gasUrl: string): Promise<ServerSnapshot | null> {
+  const cleaned = gasUrl.trim();
+  if (!cleaned) return null;
+  try {
+    const res = await fetch('/api/pos/bootstrap-sheets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ gasUrl: cleaned }),
+    });
+    const json = await safeReadJsonResponse<{
+      status: string;
+      bootstrapped?: boolean;
+      data?: ServerSnapshot;
+    }>(res);
+    if (!res.ok || json.status === 'error' || !json.data) return null;
+    const normalizedData: ServerSnapshot = {
+      ...json.data,
+      pengaturan: normalizeStoreSettings(
+        (json.data.pengaturan as unknown as Record<string, unknown>) || {},
+        DEFAULT_STORE_SETTINGS
+      ),
+    };
+    persistSnapshotLocally(normalizedData);
+    return normalizedData;
+  } catch {
+    return null;
+  }
+}
+
+export async function apiHydrateServerState(
+  auth: AuthHeadersContext
+): Promise<ServerSnapshot | null> {
+  try {
+    const res = await fetch('/api/pos/action', {
+      method: 'POST',
+      headers: buildAuthHeaders(auth),
+      body: JSON.stringify({
+        action: 'hydrateState',
+        snapshot: {
+          gasUrl: getSavedGasUrl(),
+          menu: loadLocalMenu(),
+          promo: loadLocalPromo(),
+          transaksi: loadLocalTransactions(),
+          pengaturan: loadLocalSettings(),
+          hasPendingLocalEdits: hasLocalMasterEdits(),
+        },
+      }),
+    });
+    const json = await safeReadJsonResponse<{
+      status: string;
+      data?: ServerSnapshot;
+    }>(res);
+    if (!res.ok || json.status === 'error' || !json.data) return null;
+    const normalizedData: ServerSnapshot = {
+      ...json.data,
+      pengaturan: normalizeStoreSettings(
+        (json.data.pengaturan as unknown as Record<string, unknown>) || {},
+        DEFAULT_STORE_SETTINGS
+      ),
+    };
+    persistSnapshotLocally(normalizedData);
+    return normalizedData;
+  } catch {
+    return null;
+  }
+}
+
+export async function apiSyncOwnerUpdates(auth: AuthHeadersContext): Promise<{
+  synced: boolean;
+  syncedPendingCount: number;
+  snapshot: ServerSnapshot;
+}> {
+  await flushOfflineQueues().catch(() => 0);
+  try {
+    const res = await fetch('/api/pos/action', {
+      method: 'POST',
+      headers: buildAuthHeaders(auth),
+      body: JSON.stringify({ action: 'syncOwnerUpdates' }),
+    });
+    const json = await safeReadJsonResponse<{
+      status: string;
+      synced?: boolean;
+      syncedPendingCount?: number;
+      message?: string;
+      data?: ServerSnapshot;
+    }>(res);
+    if (!res.ok || json.status === 'error' || !json.data) {
+      throw new Error(json.message || 'Gagal menyinkronkan pembaruan Owner.');
+    }
+    const normalizedData: ServerSnapshot = {
+      ...json.data,
+      pengaturan: normalizeStoreSettings(
+        (json.data.pengaturan as unknown as Record<string, unknown>) || {},
+        DEFAULT_STORE_SETTINGS
+      ),
+    };
+    if (json.synced) {
+      setHasLocalMasterEdits(false);
+    }
+    persistSnapshotLocally(normalizedData);
+    return {
+      synced: Boolean(json.synced),
+      syncedPendingCount: json.syncedPendingCount || 0,
+      snapshot: normalizedData,
+    };
+  } catch (err) {
+    if (err instanceof BackendUnavailableError || err instanceof TypeError) {
+      const targetUrl = getSavedGasUrl().trim();
+      if (!targetUrl) {
+        throw new Error('URL Google Apps Script belum diatur.');
+      }
+      setHasLocalMasterEdits(true);
+      const result = await serverSyncAll({ gasUrl: targetUrl, auth });
+      return {
+        synced: true,
+        syncedPendingCount: result.syncedPendingCount,
+        snapshot: result.snapshot,
+      };
+    }
+    throw err;
+  }
+}
+
+export async function apiForcePullFromSheets(
+  gasUrl: string,
+  auth: AuthHeadersContext
+): Promise<{
+  syncedPendingCount: number;
+  snapshot: ServerSnapshot;
+}> {
+  const cleaned = gasUrl.trim();
+  if (!cleaned) {
+    throw new Error('URL Web App Google Apps Script belum diisi.');
+  }
+  try {
+    const res = await fetch('/api/pos/action', {
+      method: 'POST',
+      headers: buildAuthHeaders(auth),
+      body: JSON.stringify({
+        action: 'forcePullFromSheets',
+        gasUrl: cleaned,
+      }),
+    });
+    const json = await safeReadJsonResponse<{
+      status: string;
+      syncedPendingCount?: number;
+      message?: string;
+      data?: ServerSnapshot;
+    }>(res);
+    if (!res.ok || json.status === 'error' || !json.data) {
+      throw new Error(json.message || 'Gagal menarik data dari Google Sheets.');
+    }
+    const normalizedData: ServerSnapshot = {
+      ...json.data,
+      pengaturan: normalizeStoreSettings(
+        (json.data.pengaturan as unknown as Record<string, unknown>) || {},
+        DEFAULT_STORE_SETTINGS
+      ),
+    };
+    setHasLocalMasterEdits(false);
+    persistSnapshotLocally(normalizedData);
+    return {
+      syncedPendingCount: json.syncedPendingCount || 0,
+      snapshot: normalizedData,
+    };
+  } catch (err) {
+    if (err instanceof BackendUnavailableError || err instanceof TypeError) {
+      setHasLocalMasterEdits(false);
+      const remote = await directGasGetAll(cleaned);
+      const snapshot: ServerSnapshot = {
+        version: Date.now(),
+        initialized: true,
+        gasUrl: cleaned,
+        menu: remote.menu,
+        promo: remote.promo,
+        transaksi: remote.transaksi.map((t) => ({ ...t, syncPending: false })),
+        pengaturan: remote.pengaturan,
+        lastSync: new Date().toISOString(),
+        pendingMasterSyncCount: 0,
+      };
+      persistSnapshotLocally(snapshot);
+      return { syncedPendingCount: 0, snapshot };
     }
     throw err;
   }
@@ -857,92 +1123,83 @@ async function sendOwnerAction(
 export async function apiSaveMenu(
   item: MenuItem,
   auth: AuthHeadersContext
-): Promise<{ synced: boolean }> {
-  const res = await sendOwnerAction(auth, { action: 'saveMenu', item });
-  return { synced: res.synced };
+): Promise<{ synced: boolean; data?: ServerSnapshot }> {
+  return sendOwnerAction(auth, { action: 'saveMenu', item });
 }
 
 export async function apiToggleMenuStatus(
   id: string,
   status: MenuStatus,
   auth: AuthHeadersContext
-): Promise<{ synced: boolean }> {
-  const res = await sendOwnerAction(auth, {
+): Promise<{ synced: boolean; data?: ServerSnapshot }> {
+  return sendOwnerAction(auth, {
     action: 'toggleMenuStatus',
     id,
     status,
   });
-  return { synced: res.synced };
 }
 
 export async function apiDeleteMenu(
   id: string,
   auth: AuthHeadersContext
-): Promise<{ synced: boolean }> {
-  const res = await sendOwnerAction(auth, { action: 'deleteMenu', id });
-  return { synced: res.synced };
+): Promise<{ synced: boolean; data?: ServerSnapshot }> {
+  return sendOwnerAction(auth, { action: 'deleteMenu', id });
 }
 
 export async function apiSavePromo(
   item: PromoItem,
   auth: AuthHeadersContext
-): Promise<{ synced: boolean }> {
-  const res = await sendOwnerAction(auth, { action: 'savePromo', item });
-  return { synced: res.synced };
+): Promise<{ synced: boolean; data?: ServerSnapshot }> {
+  return sendOwnerAction(auth, { action: 'savePromo', item });
 }
 
 export async function apiTogglePromoStatus(
   id: string,
   status: PromoStatus,
   auth: AuthHeadersContext
-): Promise<{ synced: boolean }> {
-  const res = await sendOwnerAction(auth, {
+): Promise<{ synced: boolean; data?: ServerSnapshot }> {
+  return sendOwnerAction(auth, {
     action: 'togglePromoStatus',
     id,
     status,
   });
-  return { synced: res.synced };
 }
 
 export async function apiDeletePromo(
   id: string,
   auth: AuthHeadersContext
-): Promise<{ synced: boolean }> {
-  const res = await sendOwnerAction(auth, { action: 'deletePromo', id });
-  return { synced: res.synced };
+): Promise<{ synced: boolean; data?: ServerSnapshot }> {
+  return sendOwnerAction(auth, { action: 'deletePromo', id });
 }
 
 export async function apiSaveSettings(
   settings: StoreSettings,
   auth: AuthHeadersContext
-): Promise<{ synced: boolean }> {
-  const res = await sendOwnerAction(auth, {
+): Promise<{ synced: boolean; data?: ServerSnapshot }> {
+  return sendOwnerAction(auth, {
     action: 'saveSettings',
     settings,
   });
-  return { synced: res.synced };
 }
 
 export async function apiSaveAccounts(
   accounts: AccountsConfig,
   auth: AuthHeadersContext
-): Promise<{ synced: boolean }> {
-  const res = await sendOwnerAction(auth, {
+): Promise<{ synced: boolean; data?: ServerSnapshot }> {
+  return sendOwnerAction(auth, {
     action: 'saveAccounts',
     accounts,
   });
-  return { synced: res.synced };
 }
 
 export async function apiSetGasUrl(
   gasUrl: string,
   auth: AuthHeadersContext
-): Promise<{ synced: boolean }> {
-  const res = await sendOwnerAction(auth, {
+): Promise<{ synced: boolean; data?: ServerSnapshot }> {
+  return sendOwnerAction(auth, {
     action: 'setGasUrl',
     gasUrl: gasUrl.trim(),
   });
-  return { synced: res.synced };
 }
 
 export async function apiAddTransaction(
@@ -990,9 +1247,9 @@ export async function apiAddTransaction(
         ),
       };
       persistSnapshotLocally(normalizedData);
-      return { synced: true, data: normalizedData };
+      return { synced: json.synced !== false, data: normalizedData };
     }
-    return { synced: true };
+    return { synced: json.synced !== false };
   } catch (err) {
     if (err instanceof BackendUnavailableError) {
       const url = getSavedGasUrl();

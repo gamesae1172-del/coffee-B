@@ -22,10 +22,17 @@ interface SettingsViewProps {
   gasUrl: string;
   lastSync: string;
   pendingCount: number;
+  pendingMasterCount: number;
   settings: StoreSettings;
   isOwnerAccount: boolean;
   onSaveGasUrl: (url: string) => void;
   onTestAndSync: (urlToTest: string) => Promise<{
+    syncedPendingCount: number;
+    menuCount: number;
+    promoCount: number;
+    txCount: number;
+  }>;
+  onForcePullFromSheets: (urlToPull: string) => Promise<{
     syncedPendingCount: number;
     menuCount: number;
     promoCount: number;
@@ -39,17 +46,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   gasUrl,
   lastSync,
   pendingCount,
+  pendingMasterCount,
   settings,
   isOwnerAccount,
   onSaveGasUrl,
   onTestAndSync,
+  onForcePullFromSheets,
   onSaveSettings,
   onLockOwner,
 }) => {
   const bt = useBluetoothPrinter();
 
   const [urlInput, setUrlInput] = useState(gasUrl);
+  const [isUrlDirty, setIsUrlDirty] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
+  const [isPulling, setIsPulling] = useState(false);
   const [syncMessage, setSyncMessage] = useState<{
     type: 'ok' | 'err';
     text: string;
@@ -71,6 +82,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     settings.Lebar_Kertas || '58mm'
   );
   const [autoPrintBtInput, setAutoPrintBtInput] = useState(settings.Auto_Print_Bluetooth);
+  const [isStoreDirty, setIsStoreDirty] = useState(false);
 
   const [isSavingStore, setIsSavingStore] = useState(false);
   const [storeFeedback, setStoreFeedback] = useState<string | null>(null);
@@ -80,10 +92,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [showCodePreview, setShowCodePreview] = useState(false);
 
   useEffect(() => {
-    setUrlInput(gasUrl);
-  }, [gasUrl]);
+    if (!isUrlDirty) {
+      setUrlInput(gasUrl);
+    }
+  }, [gasUrl, isUrlDirty]);
 
   useEffect(() => {
+    if (isStoreDirty) return;
     setNamaTokoInput(settings.Nama_Toko || 'COFFEE B');
     setLogoUrlInput(settings.Logo_URL);
     setOwnerPinInput(settings.Owner_PIN || '1234');
@@ -97,13 +112,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setShowPelangganInput(settings.Tampilkan_Pelanggan);
     setPaperWidthInput(settings.Lebar_Kertas || '58mm');
     setAutoPrintBtInput(settings.Auto_Print_Bluetooth);
-  }, [settings]);
+  }, [settings, isStoreDirty]);
 
   const handleTestSync = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = urlInput.trim();
     if (!cleaned) {
       onSaveGasUrl('');
+      setIsUrlDirty(false);
       setSyncMessage({
         type: 'err',
         text: 'URL Web App Google Apps Script dikosongkan. Aplikasi berjalan dalam mode server lokal.',
@@ -115,9 +131,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setSyncMessage(null);
     try {
       const res = await onTestAndSync(cleaned);
+      setIsUrlDirty(false);
       setSyncMessage({
         type: 'ok',
-        text: `Koneksi berhasil! Tersinkron: ${res.menuCount} menu, ${res.promoCount} promo, ${res.txCount} transaksi${
+        text: `Sinkronisasi berhasil! Data terbaru telah diperbarui & disebarkan ke semua akun: ${res.menuCount} menu, ${res.promoCount} promo, ${res.txCount} transaksi${
           res.syncedPendingCount > 0
             ? ` (+${res.syncedPendingCount} transaksi offline berhasil dikirim)`
             : ''
@@ -136,6 +153,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const handleForcePull = async () => {
+    const cleaned = urlInput.trim();
+    if (!cleaned) {
+      setSyncMessage({
+        type: 'err',
+        text: 'Isi URL Web App Google Apps Script terlebih dahulu.',
+      });
+      return;
+    }
+    setIsPulling(true);
+    setSyncMessage(null);
+    try {
+      const res = await onForcePullFromSheets(cleaned);
+      setIsUrlDirty(false);
+      setIsStoreDirty(false);
+      setSyncMessage({
+        type: 'ok',
+        text: `Berhasil menarik data terbaru dari Google Sheets (${res.menuCount} menu, ${res.promoCount} promo, ${res.txCount} transaksi) ke semua akun.`,
+      });
+    } catch (err) {
+      setSyncMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal menarik data dari Google Sheets.',
+      });
+    } finally {
+      setIsPulling(false);
+    }
+  };
+
   const handleSaveStore = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSavingStore(true);
@@ -147,12 +193,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         Nama_Toko: namaTokoInput.trim() || 'COFFEE B',
         Logo_URL: logoUrlInput.trim(),
         Owner_PIN: isOwnerAccount ? nextPin : settings.Owner_PIN,
-        Alamat_Toko:
-          alamatInput.trim() || 'Coffee B · Jam Operasional 08.00 - 22.00 WIB',
+        Alamat_Toko: alamatInput.trim(),
         Kontak_Toko: kontakInput.trim(),
         Header_Struk: headerStrukInput.trim(),
-        Footer_Struk:
-          footerInput.trim() || 'Terima kasih telah berkunjung ke Coffee B!',
+        Footer_Struk: footerInput.trim(),
         Footer_Baris_2: footer2Input.trim(),
         Tampilkan_Logo: showLogoInput,
         Tampilkan_Kasir: showKasirInput,
@@ -170,10 +214,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           : settings.accounts,
       };
       const res = await onSaveSettings(next);
+      setIsStoreDirty(false);
       setStoreFeedback(
         res.synced
           ? 'Template struk & pengaturan tersimpan ke Google Sheets serta otomatis tersinkron ke semua perangkat.'
-          : 'Pengaturan disimpan di perangkat (offline).'
+          : 'Pengaturan disimpan di server & perangkat. Klik Sinkronisasi jika ingin mengirim ke Google Sheets.'
       );
     } catch (err) {
       setStoreFeedback(
@@ -408,7 +453,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               id="gas-url-input"
               type="url"
               value={urlInput}
-              onChange={(e) => setUrlInput(e.target.value)}
+              onChange={(e) => {
+                setUrlInput(e.target.value);
+                setIsUrlDirty(true);
+              }}
               placeholder="https://script.google.com/macros/s/AKfycb.../exec"
               className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E4D8C5] font-mono text-xs text-[#2C1E16] focus:outline-none focus:ring-2 focus:ring-[#B07D4F]"
             />
@@ -419,8 +467,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#6E5647] py-2 px-3 rounded-xl bg-[#F7F1E5]/70 border border-[#E4D8C5]">
             <span>
-              Antrean offline:{' '}
+              Pending Transaksi:{' '}
               <strong className="font-mono text-[#2C1E16]">{pendingCount}</strong>
+              {pendingMasterCount > 0 && (
+                <span className="ml-2 text-amber-800 font-semibold">
+                  · {pendingMasterCount} perubahan Owner menunggu sinkron
+                </span>
+              )}
             </span>
             <span className="font-mono text-[11px]">
               {lastSync
@@ -446,16 +499,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           )}
 
-          <button
-            type="submit"
-            disabled={isTesting}
-            className="w-full py-3 px-4 rounded-xl bg-[#B07D4F] hover:bg-[#94653B] text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`w-4 h-4 ${isTesting ? 'animate-spin' : ''}`} />
-            <span>
-              {isTesting ? 'Menghubungkan...' : 'Tes Koneksi & Sinkronisasi'}
-            </span>
-          </button>
+          <div className="space-y-2">
+            <button
+              type="submit"
+              disabled={isTesting || isPulling}
+              className="w-full py-3 px-4 rounded-xl bg-[#B07D4F] hover:bg-[#94653B] text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-4 h-4 ${isTesting ? 'animate-spin' : ''}`} />
+              <span>
+                {isTesting
+                  ? 'Menghubungkan & Menyinkronkan...'
+                  : 'Tes Koneksi & Sinkronkan ke Semua Akun'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleForcePull}
+              disabled={isTesting || isPulling || !urlInput.trim()}
+              className="w-full py-2.5 px-4 rounded-xl border border-[#E4D8C5] bg-white hover:bg-[#F7F1E5] text-[#2C1E16] text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isPulling ? 'animate-spin' : ''}`} />
+              <span>
+                {isPulling
+                  ? 'Menarik Data Google Sheets...'
+                  : 'Tarik Data Langsung dari Google Sheets (Timpa Data Lokal)'}
+              </span>
+            </button>
+          </div>
         </form>
 
         {/* Full Editable Receipt Template & Store Branding */}
@@ -488,7 +559,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <input
                 type="text"
                 value={namaTokoInput}
-                onChange={(e) => setNamaTokoInput(e.target.value)}
+                onChange={(e) => {
+                  setNamaTokoInput(e.target.value);
+                  setIsStoreDirty(true);
+                }}
                 className="w-full px-3 py-2 rounded-xl bg-white border border-[#E4D8C5] text-xs text-[#2C1E16] focus:outline-none focus:ring-2 focus:ring-[#B07D4F]"
               />
             </div>
@@ -500,7 +574,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <input
                 type="text"
                 value={kontakInput}
-                onChange={(e) => setKontakInput(e.target.value)}
+                onChange={(e) => {
+                  setKontakInput(e.target.value);
+                  setIsStoreDirty(true);
+                }}
                 placeholder="WA: 0812... / IG @coffeeb"
                 className="w-full px-3 py-2 rounded-xl bg-white border border-[#E4D8C5] text-xs text-[#2C1E16] focus:outline-none focus:ring-2 focus:ring-[#B07D4F]"
               />
@@ -518,7 +595,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               id="custom-logo-url"
               type="url"
               value={logoUrlInput}
-              onChange={(e) => setLogoUrlInput(e.target.value)}
+              onChange={(e) => {
+                setLogoUrlInput(e.target.value);
+                setIsStoreDirty(true);
+              }}
               placeholder="Kosongkan untuk pakai logo resmi Coffee B bawaan"
               className="w-full px-3 py-2 rounded-xl bg-white border border-[#E4D8C5] text-xs text-[#2C1E16] focus:outline-none focus:ring-2 focus:ring-[#B07D4F]"
             />
@@ -536,7 +616,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 id="store-address"
                 type="text"
                 value={alamatInput}
-                onChange={(e) => setAlamatInput(e.target.value)}
+                onChange={(e) => {
+                  setAlamatInput(e.target.value);
+                  setIsStoreDirty(true);
+                }}
                 className="w-full px-3 py-2 rounded-xl bg-white border border-[#E4D8C5] text-xs text-[#2C1E16] focus:outline-none focus:ring-2 focus:ring-[#B07D4F]"
               />
             </div>
@@ -554,7 +637,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 inputMode="numeric"
                 disabled={!isOwnerAccount}
                 value={ownerPinInput}
-                onChange={(e) => setOwnerPinInput(e.target.value)}
+                onChange={(e) => {
+                  setOwnerPinInput(e.target.value);
+                  setIsStoreDirty(true);
+                }}
                 className="w-full px-3 py-2 rounded-xl bg-white border border-[#E4D8C5] font-mono text-xs text-[#2C1E16] focus:outline-none focus:ring-2 focus:ring-[#B07D4F] disabled:opacity-60"
               />
             </div>
@@ -567,7 +653,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <input
               type="text"
               value={headerStrukInput}
-              onChange={(e) => setHeaderStrukInput(e.target.value)}
+              onChange={(e) => {
+                setHeaderStrukInput(e.target.value);
+                setIsStoreDirty(true);
+              }}
               placeholder="Contoh: Free WiFi: Coffeeb2026"
               className="w-full px-3 py-2 rounded-xl bg-white border border-[#E4D8C5] text-xs text-[#2C1E16] focus:outline-none focus:ring-2 focus:ring-[#B07D4F]"
             />
@@ -585,7 +674,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 id="receipt-footer"
                 type="text"
                 value={footerInput}
-                onChange={(e) => setFooterInput(e.target.value)}
+                onChange={(e) => {
+                  setFooterInput(e.target.value);
+                  setIsStoreDirty(true);
+                }}
                 className="w-full px-3 py-2 rounded-xl bg-white border border-[#E4D8C5] text-xs text-[#2C1E16] focus:outline-none focus:ring-2 focus:ring-[#B07D4F]"
               />
             </div>
@@ -597,7 +689,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <input
                 type="text"
                 value={footer2Input}
-                onChange={(e) => setFooter2Input(e.target.value)}
+                onChange={(e) => {
+                  setFooter2Input(e.target.value);
+                  setIsStoreDirty(true);
+                }}
                 placeholder="Contoh: Kritik & Saran: @coffeeb"
                 className="w-full px-3 py-2 rounded-xl bg-white border border-[#E4D8C5] text-xs text-[#2C1E16] focus:outline-none focus:ring-2 focus:ring-[#B07D4F]"
               />
@@ -609,7 +704,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <input
                 type="checkbox"
                 checked={showLogoInput}
-                onChange={(e) => setShowLogoInput(e.target.checked)}
+                onChange={(e) => {
+                  setShowLogoInput(e.target.checked);
+                  setIsStoreDirty(true);
+                }}
                 className="accent-[#B07D4F]"
               />
               <span>Tampilkan Logo</span>
@@ -618,7 +716,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <input
                 type="checkbox"
                 checked={showKasirInput}
-                onChange={(e) => setShowKasirInput(e.target.checked)}
+                onChange={(e) => {
+                  setShowKasirInput(e.target.checked);
+                  setIsStoreDirty(true);
+                }}
                 className="accent-[#B07D4F]"
               />
               <span>Tampilkan Kasir &amp; Shift</span>
@@ -627,7 +728,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <input
                 type="checkbox"
                 checked={showPelangganInput}
-                onChange={(e) => setShowPelangganInput(e.target.checked)}
+                onChange={(e) => {
+                  setShowPelangganInput(e.target.checked);
+                  setIsStoreDirty(true);
+                }}
                 className="accent-[#B07D4F]"
               />
               <span>Tampilkan Atas Nama</span>

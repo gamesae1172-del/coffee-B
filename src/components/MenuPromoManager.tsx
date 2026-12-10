@@ -8,6 +8,7 @@ import {
   Tag,
   Coffee,
   Lock,
+  RefreshCw,
 } from 'lucide-react';
 import {
   DiscountType,
@@ -22,6 +23,9 @@ import { formatRupiah } from '../utils/formatters';
 interface MenuPromoManagerProps {
   menu: MenuItem[];
   promos: PromoItem[];
+  isSyncing?: boolean;
+  pendingMasterCount?: number;
+  onSyncAll?: () => Promise<{ synced: boolean }>;
   onSaveMenu: (item: MenuItem) => Promise<{ synced: boolean }>;
   onToggleMenuStatus: (id: string, nextStatus: MenuStatus) => Promise<{ synced: boolean }>;
   onDeleteMenu: (id: string) => Promise<{ synced: boolean }>;
@@ -34,6 +38,9 @@ interface MenuPromoManagerProps {
 export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
   menu,
   promos,
+  isSyncing = false,
+  pendingMasterCount = 0,
+  onSyncAll,
   onSaveMenu,
   onToggleMenuStatus,
   onDeleteMenu,
@@ -69,9 +76,27 @@ export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
     setFeedback({
       type: synced ? 'ok' : 'warn',
       text: synced
-        ? `${label} berhasil disimpan ke Google Sheets & otomatis terupdate di semua kasir.`
-        : `${label} disimpan di lokal (offline).`,
+        ? `${label} berhasil disimpan ke Google Sheets & terupdate ke semua akun.`
+        : `${label} disimpan di server & perangkat. Klik "Sinkronkan Data" untuk update ke Google Sheets.`,
     });
+  };
+
+  const handleManualSyncAll = async () => {
+    if (!onSyncAll) return;
+    try {
+      const res = await onSyncAll();
+      setFeedback({
+        type: 'ok',
+        text: res.synced
+          ? 'Semua data terbaru berhasil disinkronkan ke Google Sheets dan disebarkan ke seluruh akun.'
+          : 'Data terbaru berhasil disebarkan ke seluruh akun di server lokal.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'warn',
+        text: err instanceof Error ? err.message : 'Gagal menyinkronkan data ke Google Sheets.',
+      });
+    }
   };
 
   const resetMenuForm = () => {
@@ -112,6 +137,11 @@ export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
       const res = await onSaveMenu(payload);
       showSyncFeedback(editingMenuId ? 'Perubahan menu' : 'Menu baru', res.synced);
       resetMenuForm();
+    } catch (err) {
+      setFeedback({
+        type: 'warn',
+        text: err instanceof Error ? err.message : 'Gagal menyimpan menu.',
+      });
     } finally {
       setIsSavingMenu(false);
     }
@@ -119,8 +149,15 @@ export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
 
   const handleQuickToggleMenu = async (item: MenuItem) => {
     const nextStatus: MenuStatus = item.Status_Aktif === 'Aktif' ? 'Habis' : 'Aktif';
-    const res = await onToggleMenuStatus(item.ID_Menu, nextStatus);
-    showSyncFeedback(`Status "${item.Nama_Menu}" (${nextStatus})`, res.synced);
+    try {
+      const res = await onToggleMenuStatus(item.ID_Menu, nextStatus);
+      showSyncFeedback(`Status "${item.Nama_Menu}" (${nextStatus})`, res.synced);
+    } catch (err) {
+      setFeedback({
+        type: 'warn',
+        text: err instanceof Error ? err.message : 'Gagal mengubah status menu.',
+      });
+    }
   };
 
   const resetPromoForm = () => {
@@ -177,6 +214,11 @@ export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
       const res = await onSavePromo(payload);
       showSyncFeedback(editingPromoId ? 'Perubahan promo' : 'Promo baru', res.synced);
       resetPromoForm();
+    } catch (err) {
+      setFeedback({
+        type: 'warn',
+        text: err instanceof Error ? err.message : 'Gagal menyimpan promo.',
+      });
     } finally {
       setIsSavingPromo(false);
     }
@@ -184,8 +226,15 @@ export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
 
   const handleQuickTogglePromo = async (item: PromoItem) => {
     const nextStatus: PromoStatus = item.Status_Aktif === 'Aktif' ? 'Nonaktif' : 'Aktif';
-    const res = await onTogglePromoStatus(item.ID_Promo, nextStatus);
-    showSyncFeedback(`Promo "${item.Kode_Promo}" (${nextStatus})`, res.synced);
+    try {
+      const res = await onTogglePromoStatus(item.ID_Promo, nextStatus);
+      showSyncFeedback(`Promo "${item.Kode_Promo}" (${nextStatus})`, res.synced);
+    } catch (err) {
+      setFeedback({
+        type: 'warn',
+        text: err instanceof Error ? err.message : 'Gagal mengubah status promo.',
+      });
+    }
   };
 
   return (
@@ -201,7 +250,7 @@ export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-1 p-1 bg-[#F7F1E5] border border-[#E4D8C5] rounded-xl">
             <button
               type="button"
@@ -228,6 +277,28 @@ export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
               <span>Daftar Promo ({promos.length})</span>
             </button>
           </div>
+
+          {onSyncAll && (
+            <button
+              type="button"
+              onClick={handleManualSyncAll}
+              disabled={isSyncing}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                pendingMasterCount > 0
+                  ? 'bg-[#B07D4F] hover:bg-[#94653B] text-white'
+                  : 'bg-[#2C1E16] hover:bg-[#3E2B20] text-[#F7F1E5]'
+              }`}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+              <span>
+                {isSyncing
+                  ? 'Menyinkronkan...'
+                  : pendingMasterCount > 0
+                  ? `Sinkronkan (${pendingMasterCount})`
+                  : 'Sinkronkan Semua Akun'}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -419,9 +490,17 @@ export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
                                 <button
                                   type="button"
                                   onClick={async () => {
-                                    const res = await onDeleteMenu(item.ID_Menu);
-                                    setConfirmDeleteMenuId(null);
-                                    showSyncFeedback(`Menu "${item.Nama_Menu}" dihapus`, res.synced);
+                                    try {
+                                      const res = await onDeleteMenu(item.ID_Menu);
+                                      setConfirmDeleteMenuId(null);
+                                      showSyncFeedback(`Menu "${item.Nama_Menu}" dihapus`, res.synced);
+                                    } catch (err) {
+                                      setConfirmDeleteMenuId(null);
+                                      setFeedback({
+                                        type: 'warn',
+                                        text: err instanceof Error ? err.message : 'Gagal menghapus menu.',
+                                      });
+                                    }
                                   }}
                                   className="px-2 py-1 rounded-md bg-red-600 text-white text-[11px] font-semibold cursor-pointer"
                                 >
@@ -658,12 +737,20 @@ export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
                                   <button
                                     type="button"
                                     onClick={async () => {
-                                      const res = await onDeletePromo(promo.ID_Promo);
-                                      setConfirmDeletePromoId(null);
-                                      showSyncFeedback(
-                                        `Promo "${promo.Kode_Promo}" dihapus`,
-                                        res.synced
-                                      );
+                                      try {
+                                        const res = await onDeletePromo(promo.ID_Promo);
+                                        setConfirmDeletePromoId(null);
+                                        showSyncFeedback(
+                                          `Promo "${promo.Kode_Promo}" dihapus`,
+                                          res.synced
+                                        );
+                                      } catch (err) {
+                                        setConfirmDeletePromoId(null);
+                                        setFeedback({
+                                          type: 'warn',
+                                          text: err instanceof Error ? err.message : 'Gagal menghapus promo.',
+                                        });
+                                      }
                                     }}
                                     className="px-2 py-1 rounded-md bg-red-600 text-white text-[11px] font-semibold cursor-pointer"
                                   >

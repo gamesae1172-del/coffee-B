@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Store,
   SlidersHorizontal,
@@ -8,6 +8,7 @@ import {
   X,
   ShieldCheck,
   LogOut,
+  RefreshCw,
 } from 'lucide-react';
 import {
   AccountsConfig,
@@ -23,13 +24,17 @@ import {
 } from './types/pos';
 import {
   apiAddTransaction,
+  apiBootstrapSheets,
   apiDeleteMenu,
   apiDeletePromo,
+  apiForcePullFromSheets,
+  apiHydrateServerState,
   apiSaveAccounts,
   apiSaveMenu,
   apiSavePromo,
   apiSaveSettings,
   apiSetGasUrl,
+  apiSyncOwnerUpdates,
   apiToggleMenuStatus,
   apiTogglePromoStatus,
   AuthHeadersContext,
@@ -37,6 +42,7 @@ import {
   flushOfflineQueues,
   getLastSyncTime,
   getSavedGasUrl,
+  hasLocalMasterEdits,
   loadLocalMenu,
   loadLocalPromo,
   loadLocalSettings,
@@ -50,6 +56,7 @@ import {
   saveLocalTransactions,
   serverSyncAll,
   ServerSnapshot,
+  setHasLocalMasterEdits,
   subscribeCrossTabSync,
   subscribeServerStream,
 } from './services/sheetsApi';
@@ -89,6 +96,15 @@ export default function App() {
     () => loadPendingTransactions().length
   );
 
+  const [pendingMasterCount, setPendingMasterCount] = useState<number>(() =>
+    hasLocalMasterEdits() ? 1 : 0
+  );
+  const [sidebarSyncFeedback, setSidebarSyncFeedback] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+  const bootstrappedRef = useRef(false);
+
   // Active logged-in account (only 3: owner, kasir1, kasir2) in memory
   const [accountSession, setAccountSession] = useState<AuthAccountSession | null>(null);
   // Temporary Owner PIN elevation when logged in as Kasir 1/2
@@ -109,6 +125,24 @@ export default function App() {
   });
 
   const applyServerSnapshot = useCallback((snap: ServerSnapshot) => {
+    const savedUrl = getSavedGasUrl();
+    if (snap.initialized === false && (hasLocalMasterEdits() || Boolean(savedUrl))) {
+      // Never overwrite local Owner edits or connected Google Sheets config with uninitialized server defaults
+      if (savedUrl && !bootstrappedRef.current) {
+        bootstrappedRef.current = true;
+        apiBootstrapSheets(savedUrl)
+          .then((bootSnap) => {
+            if (bootSnap?.initialized) {
+              applyServerSnapshot(bootSnap);
+            }
+          })
+          .catch(() => {
+            bootstrappedRef.current = false;
+          });
+      }
+      return;
+    }
+
     persistSnapshotLocally(snap);
     setMenu(Array.isArray(snap.menu) ? snap.menu : []);
     setPromos(Array.isArray(snap.promo) ? snap.promo : []);
@@ -121,6 +155,11 @@ export default function App() {
       setLastSync(snap.lastSync);
     }
     setPendingCount(loadPendingTransactions().length);
+    const serverPending =
+      typeof snap.pendingMasterSyncCount === 'number' ? snap.pendingMasterSyncCount : 0;
+    setPendingMasterCount(
+      serverPending > 0 ? serverPending : hasLocalMasterEdits() ? 1 : 0
+    );
   }, []);
 
   const refreshFromServer = useCallback(async () => {
@@ -222,9 +261,22 @@ export default function App() {
     session: AuthAccountSession,
     snap?: ServerSnapshot
   ) => {
-    if (snap) {
+    const isUninitializedProtected =
+      (!snap || snap.initialized === false) &&
+      (hasLocalMasterEdits() || Boolean(getSavedGasUrl()));
+
+    if (snap && !isUninitializedProtected) {
       applyServerSnapshot(snap);
+    } else if (isUninitializedProtected && session.accountId === 'owner') {
+      apiHydrateServerState({ accountSession: session })
+        .then((hydratedSnap) => {
+          if (hydratedSnap) {
+            applyServerSnapshot(hydratedSnap);
+          }
+        })
+        .catch(() => {});
     }
+
     setAccountSession(session);
     setOwnerPinOverride('');
     setActiveTab('pos');
@@ -277,6 +329,54 @@ export default function App() {
     [applyServerSnapshot, accountSession, ownerPinOverride]
   );
 
+  const handleOwnerSyncUpdates = useCallback(async () => {
+    setIsSyncing(true);
+    setSidebarSyncFeedback(null);
+    try {
+      const res = await apiSyncOwnerUpdates({ accountSession, ownerPinOverride });
+      applyServerSnapshot(res.snapshot);
+      setSidebarSyncFeedback({
+        type: 'ok',
+        text: res.synced
+          ? 'Tersinkron ke Google Sheets & semua akun'
+          : 'Tersebar ke semua akun di server',
+      });
+      setTimeout(() => setSidebarSyncFeedback(null), 4000);
+      return { synced: res.synced };
+    } catch (err) {
+      setSidebarSyncFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal sinkronisasi',
+      });
+      setTimeout(() => setSidebarSyncFeedback(null), 5000);
+      throw err;
+    } finally {
+      setIsSyncing(false);
+    }
+  }, [accountSession, ownerPinOverride, applyServerSnapshot]);
+
+  const handleForcePullFromSheets = useCallback(
+    async (urlToPull: string) => {
+      setIsSyncing(true);
+      try {
+        const res = await apiForcePullFromSheets(urlToPull, {
+          accountSession,
+          ownerPinOverride,
+        });
+        applyServerSnapshot(res.snapshot);
+        return {
+          syncedPendingCount: res.syncedPendingCount,
+          menuCount: res.snapshot.menu.length,
+          promoCount: res.snapshot.promo.length,
+          txCount: res.snapshot.transaksi.length,
+        };
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [accountSession, ownerPinOverride, applyServerSnapshot]
+  );
+
   // Cashier Transaction Submission (Add-Only + real-time broadcast + Google Sheets + optional Auto Bluetooth Print)
   const handleSubmitTransaction = async (tx: TransactionRecord) => {
     const res = await apiAddTransaction(tx);
@@ -299,56 +399,98 @@ export default function App() {
 
   // Menu Actions
   const handleSaveMenu = async (item: MenuItem) => {
+    setHasLocalMasterEdits(true);
     const updated = menu.some((m) => m.ID_Menu === item.ID_Menu)
       ? menu.map((m) => (m.ID_Menu === item.ID_Menu ? item : m))
       : [...menu, item];
     setMenu(updated);
     saveLocalMenu(updated);
-    return apiSaveMenu(item, authHeadersContext);
+    const res = await apiSaveMenu(item, authHeadersContext);
+    if (res.data) {
+      applyServerSnapshot(res.data);
+    } else if (!res.synced) {
+      setPendingMasterCount((c) => Math.max(1, c));
+    }
+    return { synced: res.synced };
   };
 
   const handleToggleMenuStatus = async (id: string, nextStatus: MenuStatus) => {
+    setHasLocalMasterEdits(true);
     const updated = menu.map((m) =>
       m.ID_Menu === id ? { ...m, Status_Aktif: nextStatus } : m
     );
     setMenu(updated);
     saveLocalMenu(updated);
-    return apiToggleMenuStatus(id, nextStatus, authHeadersContext);
+    const res = await apiToggleMenuStatus(id, nextStatus, authHeadersContext);
+    if (res.data) {
+      applyServerSnapshot(res.data);
+    } else if (!res.synced) {
+      setPendingMasterCount((c) => Math.max(1, c));
+    }
+    return { synced: res.synced };
   };
 
   const handleDeleteMenu = async (id: string) => {
+    setHasLocalMasterEdits(true);
     const targetId = id.trim();
     const updated = menu.filter((m) => m.ID_Menu.trim() !== targetId);
     setMenu(updated);
     saveLocalMenu(updated);
-    return apiDeleteMenu(targetId, authHeadersContext);
+    const res = await apiDeleteMenu(targetId, authHeadersContext);
+    if (res.data) {
+      applyServerSnapshot(res.data);
+    } else if (!res.synced) {
+      setPendingMasterCount((c) => Math.max(1, c));
+    }
+    return { synced: res.synced };
   };
 
   // Promo Actions
   const handleSavePromo = async (item: PromoItem) => {
+    setHasLocalMasterEdits(true);
     const updated = promos.some((p) => p.ID_Promo === item.ID_Promo)
       ? promos.map((p) => (p.ID_Promo === item.ID_Promo ? item : p))
       : [...promos, item];
     setPromos(updated);
     saveLocalPromo(updated);
-    return apiSavePromo(item, authHeadersContext);
+    const res = await apiSavePromo(item, authHeadersContext);
+    if (res.data) {
+      applyServerSnapshot(res.data);
+    } else if (!res.synced) {
+      setPendingMasterCount((c) => Math.max(1, c));
+    }
+    return { synced: res.synced };
   };
 
   const handleTogglePromoStatus = async (id: string, nextStatus: PromoStatus) => {
+    setHasLocalMasterEdits(true);
     const updated = promos.map((p) =>
       p.ID_Promo === id ? { ...p, Status_Aktif: nextStatus } : p
     );
     setPromos(updated);
     saveLocalPromo(updated);
-    return apiTogglePromoStatus(id, nextStatus, authHeadersContext);
+    const res = await apiTogglePromoStatus(id, nextStatus, authHeadersContext);
+    if (res.data) {
+      applyServerSnapshot(res.data);
+    } else if (!res.synced) {
+      setPendingMasterCount((c) => Math.max(1, c));
+    }
+    return { synced: res.synced };
   };
 
   const handleDeletePromo = async (id: string) => {
+    setHasLocalMasterEdits(true);
     const targetId = id.trim();
     const updated = promos.filter((p) => p.ID_Promo.trim() !== targetId);
     setPromos(updated);
     saveLocalPromo(updated);
-    return apiDeletePromo(targetId, authHeadersContext);
+    const res = await apiDeletePromo(targetId, authHeadersContext);
+    if (res.data) {
+      applyServerSnapshot(res.data);
+    } else if (!res.synced) {
+      setPendingMasterCount((c) => Math.max(1, c));
+    }
+    return { synced: res.synced };
   };
 
   // Settings & Hak Akses Actions
@@ -357,23 +499,34 @@ export default function App() {
     saveGasUrl(cleaned);
     setGasUrl(cleaned);
     if (canSettings) {
-      apiSetGasUrl(cleaned, authHeadersContext).catch(() => {});
+      apiSetGasUrl(cleaned, authHeadersContext)
+        .then((res) => {
+          if (res.data) applyServerSnapshot(res.data);
+        })
+        .catch(() => {});
     }
   };
 
   const handleSaveSettings = async (nextSettings: StoreSettings) => {
+    setHasLocalMasterEdits(true);
     setSettings(nextSettings);
     saveLocalSettings(nextSettings);
     const res = await apiSaveSettings(nextSettings, authHeadersContext);
+    if (res.data) {
+      applyServerSnapshot(res.data);
+    } else if (!res.synced) {
+      setPendingMasterCount((c) => Math.max(1, c));
+    }
     if (isOwnerAccount && nextSettings.Owner_PIN && accountSession) {
       setAccountSession({ ...accountSession, pin: nextSettings.Owner_PIN });
     } else if (ownerPinOverride && nextSettings.Owner_PIN) {
       setOwnerPinOverride(nextSettings.Owner_PIN);
     }
-    return res;
+    return { synced: res.synced };
   };
 
   const handleSaveAccounts = async (nextAccounts: AccountsConfig) => {
+    setHasLocalMasterEdits(true);
     const nextSettings: StoreSettings = {
       ...settings,
       Owner_PIN: nextAccounts.owner.pin,
@@ -382,12 +535,17 @@ export default function App() {
     setSettings(nextSettings);
     saveLocalSettings(nextSettings);
     const res = await apiSaveAccounts(nextAccounts, authHeadersContext);
+    if (res.data) {
+      applyServerSnapshot(res.data);
+    } else if (!res.synced) {
+      setPendingMasterCount((c) => Math.max(1, c));
+    }
     if (isOwnerAccount && accountSession) {
       setAccountSession({ ...accountSession, pin: nextAccounts.owner.pin });
     } else if (ownerPinOverride) {
       setOwnerPinOverride(nextAccounts.owner.pin);
     }
-    return res;
+    return { synced: res.synced };
   };
 
   const handleLockOwner = () => {
@@ -475,6 +633,39 @@ export default function App() {
         </nav>
 
         <div className="p-4 border-t border-[#3E2B20] space-y-3">
+          {(canMenuPromo || canSettings || hasOwnerElevation) && (
+            <div className="space-y-1">
+              <button
+                type="button"
+                onClick={() => {
+                  handleOwnerSyncUpdates().catch(() => {});
+                }}
+                disabled={isSyncing}
+                className="w-full py-2.5 px-3 rounded-xl bg-[#B07D4F] hover:bg-[#94653B] text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 shrink-0 ${isSyncing ? 'animate-spin' : ''}`}
+                />
+                <span className="truncate">
+                  {pendingMasterCount > 0
+                    ? `Sinkronkan (${pendingMasterCount})`
+                    : 'Sinkronkan Semua Akun'}
+                </span>
+              </button>
+              {sidebarSyncFeedback && (
+                <p
+                  className={`text-[11px] leading-snug px-1 ${
+                    sidebarSyncFeedback.type === 'ok'
+                      ? 'text-emerald-300'
+                      : 'text-amber-300'
+                  }`}
+                >
+                  {sidebarSyncFeedback.text}
+                </p>
+              )}
+            </div>
+          )}
+
           <PWAInstallButton variant="sidebar" customLogoUrl={settings.Logo_URL} />
 
           <div className="p-2.5 rounded-xl bg-[#3E2B20]/80 space-y-1.5">
@@ -543,6 +734,25 @@ export default function App() {
               </button>
             );
           })}
+          {(canMenuPromo || canSettings || hasOwnerElevation) && (
+            <button
+              type="button"
+              onClick={() => {
+                handleOwnerSyncUpdates().catch(() => {});
+              }}
+              disabled={isSyncing}
+              className="w-full py-2.5 px-3 rounded-xl bg-[#B07D4F] hover:bg-[#94653B] text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 shrink-0 ${isSyncing ? 'animate-spin' : ''}`}
+              />
+              <span>
+                {pendingMasterCount > 0
+                  ? `Sinkronkan Perubahan Owner (${pendingMasterCount})`
+                  : 'Sinkronkan Semua Akun'}
+              </span>
+            </button>
+          )}
           <div className="pt-2 border-t border-[#3E2B20] flex items-center justify-between text-xs">
             <span className="text-[#F7F1E5]/80 truncate">
               {activeAccountProfile.label} ({activeAccountProfile.nama})
@@ -584,6 +794,9 @@ export default function App() {
               <MenuPromoManager
                 menu={menu}
                 promos={promos}
+                isSyncing={isSyncing}
+                pendingMasterCount={pendingMasterCount}
+                onSyncAll={handleOwnerSyncUpdates}
                 onSaveMenu={handleSaveMenu}
                 onToggleMenuStatus={handleToggleMenuStatus}
                 onDeleteMenu={handleDeleteMenu}
@@ -624,10 +837,12 @@ export default function App() {
                 gasUrl={gasUrl}
                 lastSync={lastSync}
                 pendingCount={pendingCount}
+                pendingMasterCount={pendingMasterCount}
                 settings={settings}
                 isOwnerAccount={hasOwnerElevation}
                 onSaveGasUrl={handleSaveGasUrl}
                 onTestAndSync={syncWithSheets}
+                onForcePullFromSheets={handleForcePullFromSheets}
                 onSaveSettings={handleSaveSettings}
                 onLockOwner={handleLockOwner}
               />

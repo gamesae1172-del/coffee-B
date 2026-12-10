@@ -57,19 +57,23 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
   onLockOwner,
 }) => {
   const [draft, setDraft] = useState<AccountsConfig>(accounts);
+  const [isDirty, setIsDirty] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
   );
 
   useEffect(() => {
-    setDraft(accounts);
-  }, [accounts]);
+    if (!isDirty) {
+      setDraft(accounts);
+    }
+  }, [accounts, isDirty]);
 
   const updateAccount = (
     id: AccountId,
     patch: Partial<AccountsConfig[AccountId]>
   ) => {
+    setIsDirty(true);
     setDraft((prev) => ({
       ...prev,
       [id]: {
@@ -83,6 +87,7 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
     id: 'kasir1' | 'kasir2',
     key: keyof CashierPermissions
   ) => {
+    setIsDirty(true);
     setDraft((prev) => ({
       ...prev,
       [id]: {
@@ -115,11 +120,12 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
     setFeedback(null);
     try {
       const res = await onSaveAccounts(draft);
+      setIsDirty(false);
       setFeedback({
         type: 'ok',
         text: res.synced
           ? 'Hak akses & pengaturan 3 akun tersimpan ke Google Sheets serta langsung berlaku real-time di semua perangkat.'
-          : 'Hak akses & pengaturan 3 akun tersimpan lokal (offline).',
+          : 'Hak akses & pengaturan 3 akun tersimpan di server. Klik Sinkronisasi untuk mengirim ke Google Sheets.',
       });
     } catch (err) {
       setFeedback({

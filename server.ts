@@ -88,14 +88,72 @@ interface StoreSettings {
   accounts: AccountsConfig;
 }
 
+interface PendingMasterSync {
+  dirtyMenuIds: string[];
+  deletedMenuIds: string[];
+  dirtyPromoIds: string[];
+  deletedPromoIds: string[];
+  settingsDirty: boolean;
+  forceReplaceAll: boolean;
+}
+
 interface ServerState {
   version: number;
+  initialized: boolean;
   gasUrl: string;
   menu: MenuItem[];
   promo: PromoItem[];
   transaksi: TransactionRecord[];
   pengaturan: StoreSettings;
   lastSync: string;
+  pendingMasterSync: PendingMasterSync;
+}
+
+function createEmptyPendingMasterSync(): PendingMasterSync {
+  return {
+    dirtyMenuIds: [],
+    deletedMenuIds: [],
+    dirtyPromoIds: [],
+    deletedPromoIds: [],
+    settingsDirty: false,
+    forceReplaceAll: false,
+  };
+}
+
+function normalizePendingMasterSync(raw: unknown): PendingMasterSync {
+  const empty = createEmptyPendingMasterSync();
+  if (!raw || typeof raw !== 'object') return empty;
+  const r = raw as Partial<PendingMasterSync>;
+  return {
+    dirtyMenuIds: Array.isArray(r.dirtyMenuIds) ? r.dirtyMenuIds.map((x) => String(x).trim()).filter(Boolean) : [],
+    deletedMenuIds: Array.isArray(r.deletedMenuIds) ? r.deletedMenuIds.map((x) => String(x).trim()).filter(Boolean) : [],
+    dirtyPromoIds: Array.isArray(r.dirtyPromoIds) ? r.dirtyPromoIds.map((x) => String(x).trim()).filter(Boolean) : [],
+    deletedPromoIds: Array.isArray(r.deletedPromoIds) ? r.deletedPromoIds.map((x) => String(x).trim()).filter(Boolean) : [],
+    settingsDirty: Boolean(r.settingsDirty),
+    forceReplaceAll: Boolean(r.forceReplaceAll),
+  };
+}
+
+function hasPendingMasterSync(p: PendingMasterSync): boolean {
+  return (
+    p.forceReplaceAll ||
+    p.settingsDirty ||
+    p.dirtyMenuIds.length > 0 ||
+    p.deletedMenuIds.length > 0 ||
+    p.dirtyPromoIds.length > 0 ||
+    p.deletedPromoIds.length > 0
+  );
+}
+
+function countPendingMasterSync(p: PendingMasterSync): number {
+  return (
+    p.dirtyMenuIds.length +
+    p.deletedMenuIds.length +
+    p.dirtyPromoIds.length +
+    p.deletedPromoIds.length +
+    (p.settingsDirty ? 1 : 0) +
+    (p.forceReplaceAll ? 1 : 0)
+  );
 }
 
 const DEFAULT_ACCOUNTS: AccountsConfig = {
@@ -240,14 +298,33 @@ function normalizeSettings(raw: Record<string, unknown>, base?: StoreSettings): 
   accounts.owner.pin = syncedOwnerPin;
 
   return {
-    Nama_Toko: String(raw.Nama_Toko ?? ref.Nama_Toko).trim() || DEFAULT_SETTINGS.Nama_Toko,
-    Logo_URL: String(raw.Logo_URL ?? ref.Logo_URL).trim(),
+    Nama_Toko:
+      raw.Nama_Toko !== undefined
+        ? String(raw.Nama_Toko).trim() || DEFAULT_SETTINGS.Nama_Toko
+        : ref.Nama_Toko,
+    Logo_URL:
+      raw.Logo_URL !== undefined ? String(raw.Logo_URL).trim() : ref.Logo_URL,
     Owner_PIN: syncedOwnerPin,
-    Alamat_Toko: String(raw.Alamat_Toko ?? ref.Alamat_Toko).trim() || DEFAULT_SETTINGS.Alamat_Toko,
-    Kontak_Toko: String(raw.Kontak_Toko ?? ref.Kontak_Toko).trim(),
-    Header_Struk: String(raw.Header_Struk ?? ref.Header_Struk).trim(),
-    Footer_Struk: String(raw.Footer_Struk ?? ref.Footer_Struk).trim() || DEFAULT_SETTINGS.Footer_Struk,
-    Footer_Baris_2: String(raw.Footer_Baris_2 ?? ref.Footer_Baris_2).trim(),
+    Alamat_Toko:
+      raw.Alamat_Toko !== undefined
+        ? String(raw.Alamat_Toko).trim()
+        : ref.Alamat_Toko,
+    Kontak_Toko:
+      raw.Kontak_Toko !== undefined
+        ? String(raw.Kontak_Toko).trim()
+        : ref.Kontak_Toko,
+    Header_Struk:
+      raw.Header_Struk !== undefined
+        ? String(raw.Header_Struk).trim()
+        : ref.Header_Struk,
+    Footer_Struk:
+      raw.Footer_Struk !== undefined
+        ? String(raw.Footer_Struk).trim()
+        : ref.Footer_Struk,
+    Footer_Baris_2:
+      raw.Footer_Baris_2 !== undefined
+        ? String(raw.Footer_Baris_2).trim()
+        : ref.Footer_Baris_2,
     Tampilkan_Logo: parseBooleanValue(raw.Tampilkan_Logo, ref.Tampilkan_Logo),
     Tampilkan_Kasir: parseBooleanValue(raw.Tampilkan_Kasir, ref.Tampilkan_Kasir),
     Tampilkan_Pelanggan: parseBooleanValue(raw.Tampilkan_Pelanggan, ref.Tampilkan_Pelanggan),
@@ -295,6 +372,7 @@ function loadInitialState(): ServerState {
       const parsed = JSON.parse(raw) as Partial<ServerState>;
       return {
         version: typeof parsed.version === 'number' ? parsed.version : 1,
+        initialized: typeof parsed.initialized === 'boolean' ? parsed.initialized : true,
         gasUrl: typeof parsed.gasUrl === 'string' ? parsed.gasUrl : '',
         menu: Array.isArray(parsed.menu) ? parsed.menu : DEFAULT_MENU,
         promo: Array.isArray(parsed.promo) ? parsed.promo : [],
@@ -304,6 +382,7 @@ function loadInitialState(): ServerState {
           DEFAULT_SETTINGS
         ),
         lastSync: typeof parsed.lastSync === 'string' ? parsed.lastSync : '',
+        pendingMasterSync: normalizePendingMasterSync(parsed.pendingMasterSync),
       };
     }
   } catch {
@@ -311,12 +390,14 @@ function loadInitialState(): ServerState {
   }
   return {
     version: 1,
+    initialized: false,
     gasUrl: '',
     menu: [...DEFAULT_MENU],
     promo: [],
     transaksi: [],
     pengaturan: normalizeSettings({}, DEFAULT_SETTINGS),
     lastSync: '',
+    pendingMasterSync: createEmptyPendingMasterSync(),
   };
 }
 
@@ -337,15 +418,29 @@ function persistState(): void {
 
 const sseClients = new Set<Response>();
 
-function getPublicState(): ServerState {
+export interface PublicServerState {
+  version: number;
+  initialized: boolean;
+  gasUrl: string;
+  menu: MenuItem[];
+  promo: PromoItem[];
+  transaksi: TransactionRecord[];
+  pengaturan: StoreSettings;
+  lastSync: string;
+  pendingMasterSyncCount: number;
+}
+
+function getPublicState(): PublicServerState {
   return {
     version: state.version,
+    initialized: state.initialized,
     gasUrl: state.gasUrl,
     menu: state.menu,
     promo: state.promo,
     transaksi: state.transaksi,
     pengaturan: state.pengaturan,
     lastSync: state.lastSync,
+    pendingMasterSyncCount: countPendingMasterSync(state.pendingMasterSync),
   };
 }
 
@@ -361,9 +456,54 @@ function broadcastState(): void {
 }
 
 function bumpVersionAndBroadcast(): void {
+  state.initialized = true;
   state.version += 1;
   persistState();
   broadcastState();
+}
+
+function markMenuDirty(id: string): void {
+  const cleanId = id.trim();
+  if (!cleanId) return;
+  state.pendingMasterSync.deletedMenuIds = state.pendingMasterSync.deletedMenuIds.filter(
+    (x) => x !== cleanId
+  );
+  if (!state.pendingMasterSync.dirtyMenuIds.includes(cleanId)) {
+    state.pendingMasterSync.dirtyMenuIds.push(cleanId);
+  }
+}
+
+function markMenuDeleted(id: string): void {
+  const cleanId = id.trim();
+  if (!cleanId) return;
+  state.pendingMasterSync.dirtyMenuIds = state.pendingMasterSync.dirtyMenuIds.filter(
+    (x) => x !== cleanId
+  );
+  if (!state.pendingMasterSync.deletedMenuIds.includes(cleanId)) {
+    state.pendingMasterSync.deletedMenuIds.push(cleanId);
+  }
+}
+
+function markPromoDirty(id: string): void {
+  const cleanId = id.trim();
+  if (!cleanId) return;
+  state.pendingMasterSync.deletedPromoIds = state.pendingMasterSync.deletedPromoIds.filter(
+    (x) => x !== cleanId
+  );
+  if (!state.pendingMasterSync.dirtyPromoIds.includes(cleanId)) {
+    state.pendingMasterSync.dirtyPromoIds.push(cleanId);
+  }
+}
+
+function markPromoDeleted(id: string): void {
+  const cleanId = id.trim();
+  if (!cleanId) return;
+  state.pendingMasterSync.dirtyPromoIds = state.pendingMasterSync.dirtyPromoIds.filter(
+    (x) => x !== cleanId
+  );
+  if (!state.pendingMasterSync.deletedPromoIds.includes(cleanId)) {
+    state.pendingMasterSync.deletedPromoIds.push(cleanId);
+  }
 }
 
 function validateGasUrl(rawUrl: string): string {
@@ -556,12 +696,146 @@ function computeContentFingerprint(s: {
   });
 }
 
+async function pushPendingMasterToSheets(targetUrl: string): Promise<boolean> {
+  const pending = state.pendingMasterSync;
+  if (!hasPendingMasterSync(pending)) return true;
+
+  if (pending.forceReplaceAll) {
+    const pendingTxs = state.transaksi
+      .filter((t) => t.syncPending)
+      .map((t) => {
+        const cleanTx = { ...t };
+        delete cleanTx.syncPending;
+        return cleanTx;
+      });
+    try {
+      await gasPost(targetUrl, {
+        action: 'syncPushAll',
+        menu: state.menu,
+        promo: state.promo,
+        settings: serializeSettingsForSheets(state.pengaturan),
+        transactions: pendingTxs,
+      });
+      if (pendingTxs.length > 0) {
+        const syncedSet = new Set(pendingTxs.map((t) => t.No_Invoice));
+        state.transaksi = state.transaksi.map((t) =>
+          syncedSet.has(t.No_Invoice) ? { ...t, syncPending: false } : t
+        );
+      }
+      state.pendingMasterSync = createEmptyPendingMasterSync();
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (!msg.includes('Action tidak dikenali')) {
+        return false;
+      }
+      // Older Code.gs deployment without syncPushAll: expand forceReplaceAll into granular ops
+      try {
+        const remote = await gasGetAll(targetUrl);
+        const localMenuIds = new Set(state.menu.map((m) => m.ID_Menu.trim()));
+        for (const rm of remote.menu) {
+          const rid = rm.ID_Menu.trim();
+          if (rid && !localMenuIds.has(rid)) markMenuDeleted(rid);
+        }
+        for (const lm of state.menu) {
+          markMenuDirty(lm.ID_Menu);
+        }
+        const localPromoIds = new Set(state.promo.map((p) => p.ID_Promo.trim()));
+        for (const rp of remote.promo) {
+          const rid = rp.ID_Promo.trim();
+          if (rid && !localPromoIds.has(rid)) markPromoDeleted(rid);
+        }
+        for (const lp of state.promo) {
+          markPromoDirty(lp.ID_Promo);
+        }
+        state.pendingMasterSync.settingsDirty = true;
+      } catch {
+        return false;
+      }
+    }
+  }
+
+  for (const id of [...state.pendingMasterSync.deletedMenuIds]) {
+    try {
+      await gasPost(targetUrl, { action: 'deleteMenu', id });
+      state.pendingMasterSync.deletedMenuIds = state.pendingMasterSync.deletedMenuIds.filter(
+        (x) => x !== id
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  for (const id of [...state.pendingMasterSync.dirtyMenuIds]) {
+    const item = state.menu.find((m) => m.ID_Menu.trim() === id);
+    if (!item) {
+      state.pendingMasterSync.dirtyMenuIds = state.pendingMasterSync.dirtyMenuIds.filter(
+        (x) => x !== id
+      );
+      continue;
+    }
+    try {
+      await gasPost(targetUrl, { action: 'saveMenu', item });
+      state.pendingMasterSync.dirtyMenuIds = state.pendingMasterSync.dirtyMenuIds.filter(
+        (x) => x !== id
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  for (const id of [...state.pendingMasterSync.deletedPromoIds]) {
+    try {
+      await gasPost(targetUrl, { action: 'deletePromo', id });
+      state.pendingMasterSync.deletedPromoIds = state.pendingMasterSync.deletedPromoIds.filter(
+        (x) => x !== id
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  for (const id of [...state.pendingMasterSync.dirtyPromoIds]) {
+    const item = state.promo.find((p) => p.ID_Promo.trim() === id);
+    if (!item) {
+      state.pendingMasterSync.dirtyPromoIds = state.pendingMasterSync.dirtyPromoIds.filter(
+        (x) => x !== id
+      );
+      continue;
+    }
+    try {
+      await gasPost(targetUrl, { action: 'savePromo', item });
+      state.pendingMasterSync.dirtyPromoIds = state.pendingMasterSync.dirtyPromoIds.filter(
+        (x) => x !== id
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  if (state.pendingMasterSync.settingsDirty) {
+    try {
+      await gasPost(targetUrl, {
+        action: 'saveSettings',
+        settings: serializeSettingsForSheets(state.pengaturan),
+      });
+      state.pendingMasterSync.settingsDirty = false;
+    } catch {
+      return false;
+    }
+  }
+
+  state.pendingMasterSync.forceReplaceAll = false;
+  return !hasPendingMasterSync(state.pendingMasterSync);
+}
+
 async function syncWithGoogleSheets(options?: {
   urlOverride?: string;
   broadcastIfChanged?: boolean;
-}): Promise<{ syncedPendingCount: number; changed: boolean }> {
+  forcePullFromSheets?: boolean;
+}): Promise<{ syncedPendingCount: number; changed: boolean; masterPushed: boolean }> {
   if (isSyncingSheets) {
-    return { syncedPendingCount: 0, changed: false };
+    return { syncedPendingCount: 0, changed: false, masterPushed: false };
   }
   const targetUrl = validateGasUrl(options?.urlOverride ?? state.gasUrl);
   if (!targetUrl) {
@@ -591,6 +865,26 @@ async function syncWithGoogleSheets(options?: {
       );
     }
 
+    let masterPushed = false;
+    if (options?.forcePullFromSheets) {
+      state.pendingMasterSync = createEmptyPendingMasterSync();
+    } else if (hasPendingMasterSync(state.pendingMasterSync)) {
+      const pushedOk = await pushPendingMasterToSheets(targetUrl);
+      masterPushed = pushedOk;
+      if (!pushedOk) {
+        // Never overwrite unpushed Owner edits with stale Google Sheets data
+        const urlChanged = state.gasUrl !== targetUrl;
+        state.gasUrl = targetUrl;
+        state.initialized = true;
+        if (urlChanged || syncedInvoices.size > 0) {
+          bumpVersionAndBroadcast();
+        } else {
+          persistState();
+        }
+        return { syncedPendingCount, changed: urlChanged, masterPushed: false };
+      }
+    }
+
     const remote = await gasGetAll(targetUrl);
     const nextSettings = normalizeSettings(remote.pengaturan || {}, state.pengaturan);
 
@@ -608,9 +902,14 @@ async function syncWithGoogleSheets(options?: {
       pengaturan: nextSettings,
     });
 
-    const changed = prevFingerprint !== nextFingerprint || state.gasUrl !== targetUrl;
+    const changed =
+      prevFingerprint !== nextFingerprint ||
+      state.gasUrl !== targetUrl ||
+      masterPushed ||
+      !state.initialized;
 
     state.gasUrl = targetUrl;
+    state.initialized = true;
     state.menu = remote.menu;
     state.promo = remote.promo;
     state.transaksi = mergedTx;
@@ -619,13 +918,11 @@ async function syncWithGoogleSheets(options?: {
 
     if (changed) {
       bumpVersionAndBroadcast();
-    } else if (options?.broadcastIfChanged === false) {
-      persistState();
     } else {
       persistState();
     }
 
-    return { syncedPendingCount, changed };
+    return { syncedPendingCount, changed, masterPushed };
   } finally {
     isSyncingSheets = false;
   }
@@ -745,6 +1042,7 @@ async function startServer(): Promise<void> {
     if (!target.aktif) {
       res.status(403).json({
         status: 'error',
+        initialized: state.initialized,
         message: `${target.label} sedang dinonaktifkan oleh Owner.`,
       });
       return;
@@ -752,11 +1050,39 @@ async function startServer(): Promise<void> {
     if (!timingSafeMatch(target.pin, String(body.pin || ''))) {
       res.status(401).json({
         status: 'error',
+        initialized: state.initialized,
         message: `PIN ${target.label} salah.`,
       });
       return;
     }
     res.json({ status: 'ok', account: target, data: getPublicState() });
+  });
+
+  // Auto-recover authoritative state from Google Sheets ONLY on an uninitialized fresh server
+  app.post('/api/pos/bootstrap-sheets', async (req: Request, res: Response) => {
+    if (state.initialized || state.gasUrl) {
+      res.json({ status: 'ok', bootstrapped: false, data: getPublicState() });
+      return;
+    }
+    try {
+      const rawUrl = String((req.body as { gasUrl?: string })?.gasUrl || '');
+      const validated = validateGasUrl(rawUrl);
+      if (!validated) {
+        res.status(400).json({ status: 'error', message: 'URL Google Apps Script kosong.' });
+        return;
+      }
+      await syncWithGoogleSheets({
+        urlOverride: validated,
+        broadcastIfChanged: true,
+        forcePullFromSheets: true,
+      });
+      res.json({ status: 'ok', bootstrapped: true, data: getPublicState() });
+    } catch (err) {
+      res.status(502).json({
+        status: 'error',
+        message: err instanceof Error ? err.message : 'Gagal bootstrap dari Google Sheets.',
+      });
+    }
   });
 
   app.post('/api/pos/verify-pin', (req: Request, res: Response) => {
@@ -849,12 +1175,16 @@ async function startServer(): Promise<void> {
       action === 'deleteMenu' ||
       action === 'savePromo' ||
       action === 'togglePromoStatus' ||
-      action === 'deletePromo';
+      action === 'deletePromo' ||
+      action === 'syncOwnerUpdates';
 
     const isSettingsAction =
-      action === 'saveSettings' || action === 'setGasUrl' || action === 'testAndSync';
+      action === 'saveSettings' ||
+      action === 'setGasUrl' ||
+      action === 'testAndSync' ||
+      action === 'forcePullFromSheets';
 
-    const isAccountsAction = action === 'saveAccounts';
+    const isAccountsAction = action === 'saveAccounts' || action === 'hydrateState';
 
     const authCheck = authorizeAction(
       req,
@@ -879,15 +1209,19 @@ async function startServer(): Promise<void> {
         } else {
           state.menu = [...state.menu, item];
         }
+        markMenuDirty(item.ID_Menu);
         bumpVersionAndBroadcast();
 
         let synced = false;
         if (state.gasUrl) {
           try {
             await gasPost(state.gasUrl, { action: 'saveMenu', item });
+            state.pendingMasterSync.dirtyMenuIds = state.pendingMasterSync.dirtyMenuIds.filter(
+              (x) => x !== item.ID_Menu.trim()
+            );
             state.lastSync = new Date().toISOString();
-            persistState();
             synced = true;
+            bumpVersionAndBroadcast();
           } catch {
             synced = false;
           }
@@ -902,15 +1236,19 @@ async function startServer(): Promise<void> {
         state.menu = state.menu.map((m) =>
           m.ID_Menu === id ? { ...m, Status_Aktif: nextStatus } : m
         );
+        markMenuDirty(id);
         bumpVersionAndBroadcast();
 
         let synced = false;
         if (state.gasUrl) {
           try {
             await gasPost(state.gasUrl, { action: 'toggleMenuStatus', id, status: nextStatus });
+            state.pendingMasterSync.dirtyMenuIds = state.pendingMasterSync.dirtyMenuIds.filter(
+              (x) => x !== id
+            );
             state.lastSync = new Date().toISOString();
-            persistState();
             synced = true;
+            bumpVersionAndBroadcast();
           } catch {
             synced = false;
           }
@@ -922,15 +1260,19 @@ async function startServer(): Promise<void> {
       if (action === 'deleteMenu') {
         const id = String(body.id || '').trim();
         state.menu = state.menu.filter((m) => m.ID_Menu.trim() !== id);
+        markMenuDeleted(id);
         bumpVersionAndBroadcast();
 
         let synced = false;
         if (state.gasUrl) {
           try {
             await gasPost(state.gasUrl, { action: 'deleteMenu', id });
+            state.pendingMasterSync.deletedMenuIds = state.pendingMasterSync.deletedMenuIds.filter(
+              (x) => x !== id
+            );
             state.lastSync = new Date().toISOString();
-            persistState();
             synced = true;
+            bumpVersionAndBroadcast();
           } catch {
             synced = false;
           }
@@ -947,15 +1289,19 @@ async function startServer(): Promise<void> {
         } else {
           state.promo = [...state.promo, item];
         }
+        markPromoDirty(item.ID_Promo);
         bumpVersionAndBroadcast();
 
         let synced = false;
         if (state.gasUrl) {
           try {
             await gasPost(state.gasUrl, { action: 'savePromo', item });
+            state.pendingMasterSync.dirtyPromoIds = state.pendingMasterSync.dirtyPromoIds.filter(
+              (x) => x !== item.ID_Promo.trim()
+            );
             state.lastSync = new Date().toISOString();
-            persistState();
             synced = true;
+            bumpVersionAndBroadcast();
           } catch {
             synced = false;
           }
@@ -970,15 +1316,19 @@ async function startServer(): Promise<void> {
         state.promo = state.promo.map((p) =>
           p.ID_Promo === id ? { ...p, Status_Aktif: nextStatus } : p
         );
+        markPromoDirty(id);
         bumpVersionAndBroadcast();
 
         let synced = false;
         if (state.gasUrl) {
           try {
             await gasPost(state.gasUrl, { action: 'togglePromoStatus', id, status: nextStatus });
+            state.pendingMasterSync.dirtyPromoIds = state.pendingMasterSync.dirtyPromoIds.filter(
+              (x) => x !== id
+            );
             state.lastSync = new Date().toISOString();
-            persistState();
             synced = true;
+            bumpVersionAndBroadcast();
           } catch {
             synced = false;
           }
@@ -990,15 +1340,19 @@ async function startServer(): Promise<void> {
       if (action === 'deletePromo') {
         const id = String(body.id || '').trim();
         state.promo = state.promo.filter((p) => p.ID_Promo.trim() !== id);
+        markPromoDeleted(id);
         bumpVersionAndBroadcast();
 
         let synced = false;
         if (state.gasUrl) {
           try {
             await gasPost(state.gasUrl, { action: 'deletePromo', id });
+            state.pendingMasterSync.deletedPromoIds = state.pendingMasterSync.deletedPromoIds.filter(
+              (x) => x !== id
+            );
             state.lastSync = new Date().toISOString();
-            persistState();
             synced = true;
+            bumpVersionAndBroadcast();
           } catch {
             synced = false;
           }
@@ -1008,14 +1362,14 @@ async function startServer(): Promise<void> {
       }
 
       if (action === 'saveSettings') {
-        const rawSettings = ((body.settings as Record<string, unknown>) || {});
-        // Prevent non-owner from modifying accounts or Owner PIN even if they have aksesPengaturan
+        const rawSettings = { ...((body.settings as Record<string, unknown>) || {}) };
         if (!authCheck.isOwner) {
           delete rawSettings.accounts;
           delete rawSettings.Owner_PIN;
         }
         const nextSettings = normalizeSettings(rawSettings, state.pengaturan);
         state.pengaturan = nextSettings;
+        state.pendingMasterSync.settingsDirty = true;
         bumpVersionAndBroadcast();
 
         let synced = false;
@@ -1025,9 +1379,10 @@ async function startServer(): Promise<void> {
               action: 'saveSettings',
               settings: serializeSettingsForSheets(nextSettings),
             });
+            state.pendingMasterSync.settingsDirty = false;
             state.lastSync = new Date().toISOString();
-            persistState();
             synced = true;
+            bumpVersionAndBroadcast();
           } catch {
             synced = false;
           }
@@ -1044,6 +1399,7 @@ async function startServer(): Promise<void> {
           accounts: nextAccounts,
         };
         state.pengaturan = nextSettings;
+        state.pendingMasterSync.settingsDirty = true;
         bumpVersionAndBroadcast();
 
         let synced = false;
@@ -1053,9 +1409,10 @@ async function startServer(): Promise<void> {
               action: 'saveSettings',
               settings: serializeSettingsForSheets(nextSettings),
             });
+            state.pendingMasterSync.settingsDirty = false;
             state.lastSync = new Date().toISOString();
-            persistState();
             synced = true;
+            bumpVersionAndBroadcast();
           } catch {
             synced = false;
           }
@@ -1068,7 +1425,106 @@ async function startServer(): Promise<void> {
         const validated = validateGasUrl(String(body.gasUrl || ''));
         state.gasUrl = validated;
         bumpVersionAndBroadcast();
-        res.json({ status: 'ok', data: getPublicState() });
+        res.json({ status: 'ok', synced: true, data: getPublicState() });
+        return;
+      }
+
+      if (action === 'hydrateState') {
+        if (state.initialized && !body.forceHydrate) {
+          res.json({ status: 'ok', hydrated: false, data: getPublicState() });
+          return;
+        }
+        const snap = (body.snapshot || {}) as {
+          gasUrl?: string;
+          menu?: Partial<MenuItem>[];
+          promo?: Partial<PromoItem>[];
+          transaksi?: Partial<TransactionRecord>[];
+          pengaturan?: Record<string, unknown>;
+          hasPendingLocalEdits?: boolean;
+        };
+        if (Array.isArray(snap.menu)) {
+          state.menu = snap.menu.map((m) => normalizeMenuItem(m));
+        }
+        if (Array.isArray(snap.promo)) {
+          state.promo = snap.promo.map((p) => normalizePromoItem(p));
+        }
+        if (Array.isArray(snap.transaksi)) {
+          const existingInvoices = new Set(state.transaksi.map((t) => t.No_Invoice));
+          const merged = [...state.transaksi];
+          for (const rawTx of snap.transaksi) {
+            try {
+              const norm = normalizeTransaction(rawTx);
+              if (!existingInvoices.has(norm.No_Invoice)) {
+                merged.push(norm);
+              }
+            } catch {
+              // Skip invalid
+            }
+          }
+          state.transaksi = merged;
+        }
+        if (snap.pengaturan) {
+          state.pengaturan = normalizeSettings(snap.pengaturan, state.pengaturan);
+        }
+        if (snap.gasUrl) {
+          state.gasUrl = validateGasUrl(snap.gasUrl);
+        }
+        if (snap.hasPendingLocalEdits) {
+          state.pendingMasterSync.forceReplaceAll = true;
+        }
+        bumpVersionAndBroadcast();
+        res.json({ status: 'ok', hydrated: true, data: getPublicState() });
+        return;
+      }
+
+      if (action === 'syncOwnerUpdates') {
+        state.pendingMasterSync.forceReplaceAll = true;
+        if (state.gasUrl) {
+          const result = await syncWithGoogleSheets({
+            broadcastIfChanged: true,
+          });
+          if (hasPendingMasterSync(state.pendingMasterSync)) {
+            res.status(502).json({
+              status: 'error',
+              message: 'Sebagian data gagal dikirim ke Google Sheets. Periksa koneksi lalu coba lagi.',
+            });
+            return;
+          }
+          res.json({
+            status: 'ok',
+            synced: true,
+            syncedPendingCount: result.syncedPendingCount,
+            data: getPublicState(),
+          });
+          return;
+        }
+        state.lastSync = new Date().toISOString();
+        bumpVersionAndBroadcast();
+        res.json({
+          status: 'ok',
+          synced: false,
+          syncedPendingCount: 0,
+          data: getPublicState(),
+        });
+        return;
+      }
+
+      if (action === 'forcePullFromSheets') {
+        const validated = validateGasUrl(String(body.gasUrl ?? state.gasUrl));
+        if (!validated) {
+          res.status(400).json({ status: 'error', message: 'URL Google Apps Script kosong.' });
+          return;
+        }
+        const result = await syncWithGoogleSheets({
+          urlOverride: validated,
+          broadcastIfChanged: true,
+          forcePullFromSheets: true,
+        });
+        res.json({
+          status: 'ok',
+          syncedPendingCount: result.syncedPendingCount,
+          data: getPublicState(),
+        });
         return;
       }
 
@@ -1080,10 +1536,20 @@ async function startServer(): Promise<void> {
           res.status(400).json({ status: 'error', message: 'URL Google Apps Script kosong.' });
           return;
         }
+        if (body.pushLocalEdits === true) {
+          state.pendingMasterSync.forceReplaceAll = true;
+        }
         const result = await syncWithGoogleSheets({
           urlOverride: validated,
           broadcastIfChanged: true,
         });
+        if (hasPendingMasterSync(state.pendingMasterSync)) {
+          res.status(502).json({
+            status: 'error',
+            message: 'Gagal mengirim perubahan Owner ke Google Sheets. Pastikan deploy Web App Apps Script = Anyone.',
+          });
+          return;
+        }
         res.json({
           status: 'ok',
           syncedPendingCount: result.syncedPendingCount,
@@ -1106,11 +1572,32 @@ async function startServer(): Promise<void> {
   setInterval(() => {
     if (!state.gasUrl || sseClients.size === 0) return;
     if (activeMutationCount > 0 || isSyncingSheets) return;
-    if (Date.now() - lastMutationAt < 5000) return;
+    if (Date.now() - lastMutationAt < 8000) return;
+
+    if (hasPendingMasterSync(state.pendingMasterSync)) {
+      isSyncingSheets = true;
+      pushPendingMasterToSheets(state.gasUrl)
+        .then((ok) => {
+          if (ok) {
+            state.lastSync = new Date().toISOString();
+            bumpVersionAndBroadcast();
+          } else {
+            persistState();
+          }
+        })
+        .catch(() => {
+          // Silent retry while keeping Owner edits intact
+        })
+        .finally(() => {
+          isSyncingSheets = false;
+        });
+      return;
+    }
+
     syncWithGoogleSheets({ broadcastIfChanged: true }).catch(() => {
       // Silent background retry
     });
-  }, 4000);
+  }, 5000);
 
   const httpServer = http.createServer(app);
 
