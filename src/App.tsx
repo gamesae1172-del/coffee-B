@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Store,
   SlidersHorizontal,
@@ -9,6 +9,7 @@ import {
   ShieldCheck,
   LogOut,
   RefreshCw,
+  Bluetooth,
 } from 'lucide-react';
 import {
   AccountsConfig,
@@ -39,17 +40,20 @@ import {
   apiToggleMenuStatus,
   apiTogglePromoStatus,
   AuthHeadersContext,
+  DevicePrinterPrefs,
   fetchServerState,
   flushOfflineQueues,
   getLastSyncTime,
   getSavedGasUrl,
   hasLocalMasterEdits,
+  loadDevicePrinterPrefs,
   loadLocalMenu,
   loadLocalPromo,
   loadLocalSettings,
   loadLocalTransactions,
   loadPendingTransactions,
   persistSnapshotLocally,
+  saveDevicePrinterPrefs,
   saveGasUrl,
   saveLocalMenu,
   saveLocalPromo,
@@ -71,6 +75,7 @@ import { CashierPOS } from './components/CashierPOS';
 import { MenuPromoManager } from './components/MenuPromoManager';
 import { ReportsView } from './components/ReportsView';
 import { SettingsView } from './components/SettingsView';
+import { PrinterSettingsPanel } from './components/PrinterSettingsPanel';
 import { AccessControlView } from './components/AccessControlView';
 import { OwnerPinGate } from './components/OwnerPinGate';
 import { ReceiptModal } from './components/ReceiptModal';
@@ -100,6 +105,8 @@ export default function App() {
   const [pendingMasterCount, setPendingMasterCount] = useState<number>(() =>
     hasLocalMasterEdits() ? 1 : 0
   );
+  const [devicePrinterPrefs, setDevicePrinterPrefs] =
+    useState<DevicePrinterPrefs | null>(() => loadDevicePrinterPrefs());
   const [sidebarSyncFeedback, setSidebarSyncFeedback] = useState<{
     type: 'ok' | 'err';
     text: string;
@@ -428,6 +435,15 @@ export default function App() {
     [accountSession, ownerPinOverride, applyServerSnapshot]
   );
 
+  const effectiveSettings = useMemo<StoreSettings>(() => {
+    if (!devicePrinterPrefs) return settings;
+    return {
+      ...settings,
+      Lebar_Kertas: devicePrinterPrefs.paperWidth,
+      Auto_Print_Bluetooth: devicePrinterPrefs.autoPrint,
+    };
+  }, [settings, devicePrinterPrefs]);
+
   // Cashier Transaction Submission (Add-Only + real-time broadcast + Google Sheets + optional Auto Bluetooth Print)
   const handleSubmitTransaction = async (tx: TransactionRecord) => {
     const res = await apiAddTransaction(tx);
@@ -443,8 +459,8 @@ export default function App() {
     const finalTx = { ...tx, syncPending: !res.synced };
     setReceiptTransaction(finalTx);
 
-    if (settings.Auto_Print_Bluetooth && bt.connected) {
-      printReceiptViaBluetooth(finalTx, settings).catch(() => {});
+    if (effectiveSettings.Auto_Print_Bluetooth && bt.connected) {
+      printReceiptViaBluetooth(finalTx, effectiveSettings).catch(() => {});
     }
   };
 
@@ -576,6 +592,29 @@ export default function App() {
     return { synced: res.synced };
   };
 
+  const handleSavePrinterPrefs = async (
+    nextWidth: '58mm' | '80mm',
+    nextAutoPrint: boolean
+  ) => {
+    const prefs: DevicePrinterPrefs = {
+      paperWidth: nextWidth,
+      autoPrint: nextAutoPrint,
+    };
+    setDevicePrinterPrefs(prefs);
+    saveDevicePrinterPrefs(prefs);
+    if (canSettings) {
+      try {
+        await handleSaveSettings({
+          ...settings,
+          Lebar_Kertas: nextWidth,
+          Auto_Print_Bluetooth: nextAutoPrint,
+        });
+      } catch {
+        // Device printer prefs are already saved locally
+      }
+    }
+  };
+
   const handleSaveAccounts = async (nextAccounts: AccountsConfig) => {
     setHasLocalMasterEdits(true);
     const nextSettings: StoreSettings = {
@@ -629,6 +668,12 @@ export default function App() {
   }> = [
     { id: 'pos', label: 'Kasir POS', unlocked: true, Icon: Store },
     {
+      id: 'printer',
+      label: 'Printer Bluetooth',
+      unlocked: true,
+      Icon: Bluetooth,
+    },
+    {
       id: 'menu-promo',
       label: 'Kelola Menu & Promo',
       unlocked: canMenuPromo,
@@ -637,7 +682,7 @@ export default function App() {
     { id: 'laporan', label: 'Laporan', unlocked: canReports, Icon: BarChart3 },
     {
       id: 'pengaturan',
-      label: 'Pengaturan & Printer',
+      label: 'Pengaturan Toko & Struk',
       unlocked: canSettings,
       Icon: Settings,
     },
@@ -831,7 +876,7 @@ export default function App() {
             <CashierPOS
               menu={menu}
               promos={promos}
-              settings={settings}
+              settings={effectiveSettings}
               defaultCashierName={activeAccountProfile.nama}
               allowManualDiscount={canManualDiscount}
               cashierSession={cashierSession}
@@ -842,7 +887,35 @@ export default function App() {
               onRefreshData={() => {
                 syncWithSheets().catch(() => {});
               }}
+              onOpenPrinterSettings={() => setActiveTab('printer')}
             />
+          )}
+
+          {activeTab === 'printer' && (
+            <div className="space-y-5 max-w-4xl">
+              <div className="bg-[#FFFDF9] border border-[#E4D8C5] rounded-2xl p-5 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h1 className="font-display text-2xl font-bold text-[#2C1E16]">
+                    Pengaturan Printer Bluetooth
+                  </h1>
+                  <p className="text-sm text-[#6E5647] mt-0.5">
+                    Dapat diakses langsung oleh setiap akun ({activeAccountProfile.label}) tanpa memerlukan PIN Owner.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('pos')}
+                  className="px-4 py-2 rounded-xl bg-[#2C1E16] hover:bg-[#3E2B20] text-[#F7F1E5] text-xs font-semibold cursor-pointer"
+                >
+                  Kembali ke Kasir
+                </button>
+              </div>
+
+              <PrinterSettingsPanel
+                settings={effectiveSettings}
+                onSavePrinterPrefs={handleSavePrinterPrefs}
+              />
+            </div>
           )}
 
           {activeTab === 'menu-promo' &&
@@ -894,18 +967,19 @@ export default function App() {
                 lastSync={lastSync}
                 pendingCount={pendingCount}
                 pendingMasterCount={pendingMasterCount}
-                settings={settings}
+                settings={effectiveSettings}
                 isOwnerAccount={hasOwnerElevation}
                 onSaveGasUrl={handleSaveGasUrl}
                 onTestAndSync={syncWithSheets}
                 onForcePullFromSheets={handleForcePullFromSheets}
                 onSaveSettings={handleSaveSettings}
+                onSavePrinterPrefs={handleSavePrinterPrefs}
                 onLockOwner={handleLockOwner}
               />
             ) : (
               <OwnerPinGate
                 expectedPin={settings.Owner_PIN}
-                sectionLabel="Pengaturan Printer, Struk & Sheets"
+                sectionLabel="Pengaturan Toko, Struk & Sheets"
                 onUnlock={(pin) => setOwnerPinOverride(pin)}
               />
             ))}
@@ -930,7 +1004,7 @@ export default function App() {
       {/* Thermal Receipt Preview & Full Editor Modal */}
       <ReceiptModal
         transaction={receiptTransaction}
-        settings={settings}
+        settings={effectiveSettings}
         canEditReceipt={canEditReceipt}
         onClose={() => setReceiptTransaction(null)}
       />

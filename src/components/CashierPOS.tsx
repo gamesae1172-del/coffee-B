@@ -17,7 +17,9 @@ import {
   StickyNote,
   RefreshCw,
   UserRound,
+  Bluetooth,
 } from 'lucide-react';
+import { useBluetoothPrinter } from '../utils/bluetoothPrinter';
 import {
   CartItem,
   CashierSession,
@@ -51,6 +53,7 @@ interface CashierPOSProps {
   onSubmitTransaction: (tx: TransactionRecord) => Promise<void>;
   isSyncing: boolean;
   onRefreshData: () => void;
+  onOpenPrinterSettings?: () => void;
 }
 
 const QUICK_NOTES = ['Less Ice', 'No Ice', 'Less Sugar', 'Normal Sugar', 'Hot'];
@@ -67,7 +70,9 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
   onSubmitTransaction,
   isSyncing,
   onRefreshData,
+  onOpenPrinterSettings,
 }) => {
+  const bt = useBluetoothPrinter();
   // Shift login form state
   const [shiftInput, setShiftInput] = useState<ShiftName>(() => getSuggestedShift());
   const [cashierNameInput, setCashierNameInput] = useState(defaultCashierName);
@@ -457,7 +462,23 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
               </span>
               <span className="text-[#6E5647] tabular-nums">{cashierSession.shift}</span>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {onOpenPrinterSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenPrinterSettings}
+                  className={`px-3 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                    bt.connected
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                      : 'border-[#E4D8C5] text-[#2C1E16] hover:bg-[#F7F1E5]'
+                  }`}
+                >
+                  <Bluetooth className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {bt.connected ? `Printer: ${bt.deviceName}` : 'Atur Printer'}
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onRefreshData}

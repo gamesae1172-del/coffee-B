@@ -113,7 +113,13 @@ export interface CashierSession {
   startedAt: string;
 }
 
-export type AppTab = 'pos' | 'menu-promo' | 'laporan' | 'pengaturan' | 'hak-akses';
+export type AppTab =
+  | 'pos'
+  | 'printer'
+  | 'menu-promo'
+  | 'laporan'
+  | 'pengaturan'
+  | 'hak-akses';
 
 export const SHIFTS: ShiftName[] = [
   'Shift 1 (08.00 - 15.00)',

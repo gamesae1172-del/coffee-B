@@ -25,6 +25,7 @@ export const STORAGE_KEYS = {
   SETTINGS: 'coffeeb_settings',
   LAST_SYNC: 'coffeeb_last_sync',
   HAS_LOCAL_EDITS: 'coffeeb_has_local_edits',
+  DEVICE_PRINTER_PREFS: 'coffeeb_device_printer_prefs',
 };
 
 const SYNC_CHANNEL_NAME = 'coffeeb_pos_sync';
@@ -456,6 +457,29 @@ export function loadLocalSettings(): StoreSettings {
 export function saveLocalSettings(settings: StoreSettings): void {
   localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
   broadcastLocalSync('settings');
+}
+
+export interface DevicePrinterPrefs {
+  paperWidth: '58mm' | '80mm';
+  autoPrint: boolean;
+}
+
+export function loadDevicePrinterPrefs(): DevicePrinterPrefs | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.DEVICE_PRINTER_PREFS);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<DevicePrinterPrefs>;
+    return {
+      paperWidth: parsed.paperWidth === '80mm' ? '80mm' : '58mm',
+      autoPrint: Boolean(parsed.autoPrint),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveDevicePrinterPrefs(prefs: DevicePrinterPrefs): void {
+  localStorage.setItem(STORAGE_KEYS.DEVICE_PRINTER_PREFS, JSON.stringify(prefs));
 }
 
 export function hasLocalMasterEdits(): boolean {

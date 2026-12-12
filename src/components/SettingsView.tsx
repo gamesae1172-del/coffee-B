@@ -9,14 +9,11 @@ import {
   Save,
   Lock,
   Code2,
-  Bluetooth,
-  Printer,
-  Unplug,
 } from 'lucide-react';
 import { StoreSettings } from '../types/pos';
 import { GAS_CODE_GS } from '../utils/gasScript';
-import { useBluetoothPrinter } from '../utils/bluetoothPrinter';
 import { BrandLogo } from './BrandLogo';
+import { PrinterSettingsPanel } from './PrinterSettingsPanel';
 
 interface SettingsViewProps {
   gasUrl: string;
@@ -39,6 +36,10 @@ interface SettingsViewProps {
     txCount: number;
   }>;
   onSaveSettings: (nextSettings: StoreSettings) => Promise<{ synced: boolean }>;
+  onSavePrinterPrefs: (
+    nextWidth: '58mm' | '80mm',
+    nextAutoPrint: boolean
+  ) => Promise<void> | void;
   onLockOwner: () => void;
 }
 
@@ -53,9 +54,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onTestAndSync,
   onForcePullFromSheets,
   onSaveSettings,
+  onSavePrinterPrefs,
   onLockOwner,
 }) => {
-  const bt = useBluetoothPrinter();
 
   const [urlInput, setUrlInput] = useState(gasUrl);
   const [isUrlDirty, setIsUrlDirty] = useState(false);
@@ -78,15 +79,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [showLogoInput, setShowLogoInput] = useState(settings.Tampilkan_Logo);
   const [showKasirInput, setShowKasirInput] = useState(settings.Tampilkan_Kasir);
   const [showPelangganInput, setShowPelangganInput] = useState(settings.Tampilkan_Pelanggan);
-  const [paperWidthInput, setPaperWidthInput] = useState<'58mm' | '80mm'>(
-    settings.Lebar_Kertas || '58mm'
-  );
-  const [autoPrintBtInput, setAutoPrintBtInput] = useState(settings.Auto_Print_Bluetooth);
   const [isStoreDirty, setIsStoreDirty] = useState(false);
 
   const [isSavingStore, setIsSavingStore] = useState(false);
   const [storeFeedback, setStoreFeedback] = useState<string | null>(null);
-  const [btTestMsg, setBtTestMsg] = useState<string | null>(null);
 
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedPhoneLink, setCopiedPhoneLink] = useState(false);
@@ -111,8 +107,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setShowLogoInput(settings.Tampilkan_Logo);
     setShowKasirInput(settings.Tampilkan_Kasir);
     setShowPelangganInput(settings.Tampilkan_Pelanggan);
-    setPaperWidthInput(settings.Lebar_Kertas || '58mm');
-    setAutoPrintBtInput(settings.Auto_Print_Bluetooth);
   }, [settings, isStoreDirty]);
 
   const handleTestSync = async (e: React.FormEvent) => {
@@ -202,8 +196,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         Tampilkan_Logo: showLogoInput,
         Tampilkan_Kasir: showKasirInput,
         Tampilkan_Pelanggan: showPelangganInput,
-        Lebar_Kertas: paperWidthInput,
-        Auto_Print_Bluetooth: autoPrintBtInput,
+        Lebar_Kertas: settings.Lebar_Kertas || '58mm',
+        Auto_Print_Bluetooth: Boolean(settings.Auto_Print_Bluetooth),
         accounts: isOwnerAccount
           ? {
               ...settings.accounts,
@@ -227,42 +221,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       );
     } finally {
       setIsSavingStore(false);
-    }
-  };
-
-  const handleSaveBluetoothPrefs = async (
-    nextWidth: '58mm' | '80mm',
-    nextAutoPrint: boolean
-  ) => {
-    setPaperWidthInput(nextWidth);
-    setAutoPrintBtInput(nextAutoPrint);
-    try {
-      await onSaveSettings({
-        ...settings,
-        Lebar_Kertas: nextWidth,
-        Auto_Print_Bluetooth: nextAutoPrint,
-      });
-    } catch {
-      // Ignore if offline
-    }
-  };
-
-  const handleTestBluetoothPrint = async () => {
-    setBtTestMsg(null);
-    try {
-      await bt.printTestPage({
-        ...settings,
-        Nama_Toko: namaTokoInput.trim() || 'COFFEE B',
-        Alamat_Toko: alamatInput.trim() || settings.Alamat_Toko,
-        Kontak_Toko: kontakInput.trim(),
-        Footer_Struk: footerInput.trim() || settings.Footer_Struk,
-        Lebar_Kertas: paperWidthInput,
-      });
-      setBtTestMsg('Halaman tes berhasil dikirim ke printer Bluetooth!');
-    } catch (err) {
-      setBtTestMsg(
-        err instanceof Error ? err.message : 'Gagal mencetak tes ke printer Bluetooth.'
-      );
     }
   };
 
@@ -317,135 +275,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </div>
 
       {/* Bluetooth Printer Settings Card */}
-      <div className="bg-[#FFFDF9] border border-[#E4D8C5] rounded-2xl p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-xl bg-[#2C1E16] text-[#F7F1E5] flex items-center justify-center shrink-0">
-              <Bluetooth className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="font-display font-bold text-lg text-[#2C1E16]">
-                Penyambungan Printer Bluetooth (Thermal ESC/POS)
-              </h2>
-              <p className="text-xs text-[#6E5647]">
-                Sambungkan langsung ke printer thermal 58mm atau 80mm via Bluetooth (Chrome Android / Desktop).
-              </p>
-            </div>
-          </div>
-
-          <span
-            className={`px-3 py-1 rounded-lg text-xs font-semibold border ${
-              bt.connected
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                : 'bg-[#F7F1E5] border-[#E4D8C5] text-[#6E5647]'
-            }`}
-          >
-            {bt.connected ? `Tersambung: ${bt.deviceName}` : 'Belum Tersambung'}
-          </span>
-        </div>
-
-        {!bt.supported && (
-          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800">
-            Browser ini belum mendukung Web Bluetooth API. Untuk cetak langsung via Bluetooth, buka aplikasi menggunakan <strong>Google Chrome</strong> di Android atau Desktop. Mode cetak browser (58mm/80mm) tetap selalu tersedia.
-          </div>
-        )}
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
-          <div>
-            <label className="block text-xs font-semibold text-[#2C1E16] mb-1.5">
-              Ukuran Kertas Printer Thermal
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              {(['58mm', '80mm'] as const).map((w) => (
-                <button
-                  key={w}
-                  type="button"
-                  onClick={() => handleSaveBluetoothPrefs(w, autoPrintBtInput)}
-                  className={`py-2.5 px-3 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
-                    paperWidthInput === w
-                      ? 'bg-[#B07D4F] text-white border-[#B07D4F]'
-                      : 'bg-white text-[#2C1E16] border-[#E4D8C5] hover:bg-[#F7F1E5]'
-                  }`}
-                >
-                  Kertas {w}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between p-3 rounded-xl bg-[#F7F1E5]/70 border border-[#E4D8C5]">
-            <div>
-              <div className="text-xs font-semibold text-[#2C1E16]">
-                Otomatis Cetak Bluetooth Setelah Bayar
-              </div>
-              <div className="text-[11px] text-[#6E5647]">
-                Langsung mencetak jika printer Bluetooth tersambung
-              </div>
-            </div>
-            <input
-              type="checkbox"
-              checked={autoPrintBtInput}
-              onChange={(e) =>
-                handleSaveBluetoothPrefs(paperWidthInput, e.target.checked)
-              }
-              className="w-4 h-4 accent-[#B07D4F] cursor-pointer"
-            />
-          </div>
-        </div>
-
-        {(bt.error || btTestMsg) && (
-          <div
-            className={`p-3 rounded-xl border text-xs ${
-              bt.error
-                ? 'bg-red-50 border-red-200 text-red-800'
-                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
-            }`}
-          >
-            {bt.error || btTestMsg}
-          </div>
-        )}
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => bt.connect()}
-            disabled={bt.connecting || !bt.supported}
-            className="px-4 py-2.5 rounded-xl bg-[#B07D4F] hover:bg-[#94653B] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-          >
-            <Bluetooth className="w-4 h-4" />
-            <span>
-              {bt.connecting
-                ? 'Mencari Printer...'
-                : bt.connected
-                ? 'Ganti Printer Bluetooth'
-                : 'Hubungkan Printer Bluetooth'}
-            </span>
-          </button>
-
-          {bt.connected && (
-            <>
-              <button
-                type="button"
-                onClick={handleTestBluetoothPrint}
-                disabled={bt.printing}
-                className="px-4 py-2.5 rounded-xl bg-[#2C1E16] hover:bg-[#3E2B20] text-[#F7F1E5] text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-              >
-                <Printer className="w-4 h-4" />
-                <span>{bt.printing ? 'Mencetak...' : 'Tes Cetak Struk'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => bt.disconnect()}
-                className="px-3.5 py-2.5 rounded-xl border border-[#E4D8C5] text-xs font-semibold text-red-700 hover:bg-red-50 flex items-center gap-1.5 cursor-pointer"
-              >
-                <Unplug className="w-4 h-4" />
-                <span>Putuskan</span>
-              </button>
-            </>
-          )}
-        </div>
-      </div>
+      <PrinterSettingsPanel
+        settings={{
+          ...settings,
+          Nama_Toko: namaTokoInput.trim() || settings.Nama_Toko,
+          Alamat_Toko: alamatInput.trim() || settings.Alamat_Toko,
+          Kontak_Toko: kontakInput.trim(),
+          Footer_Struk: footerInput.trim() || settings.Footer_Struk,
+        }}
+        onSavePrinterPrefs={onSavePrinterPrefs}
+      />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* GAS URL Connection */}
@@ -602,7 +441,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <BrandLogo customLogoUrl={logoUrlInput} variant="header" />
             <div className="text-[11px] text-[#6E5647]">
               <div className="font-semibold text-[#2C1E16]">{namaTokoInput || 'COFFEE B'}</div>
-              <div>Pratinjau logo header &amp; struk {paperWidthInput}</div>
+              <div>Pratinjau logo header &amp; struk {settings.Lebar_Kertas || '58mm'}</div>
             </div>
           </div>
 
