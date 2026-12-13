@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
   Plus,
@@ -18,16 +18,23 @@ import {
   RefreshCw,
   UserRound,
   Bluetooth,
+  Gift,
+  GraduationCap,
+  ChevronDown,
+  X,
+  Wallet,
 } from 'lucide-react';
 import { useBluetoothPrinter } from '../utils/bluetoothPrinter';
 import {
   CartItem,
   CashierSession,
+  MemberItem,
   MenuCategory,
   MenuItem,
   OrderType,
   PaymentMethod,
   PromoItem,
+  RewardFlavor,
   SHIFTS,
   ShiftName,
   StoreSettings,
@@ -44,6 +51,7 @@ import {
 interface CashierPOSProps {
   menu: MenuItem[];
   promos: PromoItem[];
+  members: MemberItem[];
   settings: StoreSettings;
   defaultCashierName?: string;
   allowManualDiscount: boolean;
@@ -54,14 +62,27 @@ interface CashierPOSProps {
   isSyncing: boolean;
   onRefreshData: () => void;
   onOpenPrinterSettings?: () => void;
+  onOpenExpenses?: () => void;
 }
 
 const QUICK_NOTES = ['Less Ice', 'No Ice', 'Less Sugar', 'Normal Sugar', 'Hot'];
 const QUICK_CASH = [20000, 50000, 100000];
 
+function getNormalPrice(item: MenuItem): number {
+  return Math.max(0, Number(item.Harga_Jual ?? item.Harga) || 0);
+}
+
+function getEffectiveItemPrice(item: MenuItem, member: MemberItem | null): number {
+  const normal = getNormalPrice(item);
+  if (!member) return normal;
+  const memberPrice = Math.max(0, Number(item.Harga_Member) || 0);
+  return memberPrice > 0 ? memberPrice : normal;
+}
+
 export const CashierPOS: React.FC<CashierPOSProps> = ({
   menu,
   promos,
+  members,
   defaultCashierName = '',
   allowManualDiscount,
   cashierSession,
@@ -71,6 +92,7 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
   isSyncing,
   onRefreshData,
   onOpenPrinterSettings,
+  onOpenExpenses,
 }) => {
   const bt = useBluetoothPrinter();
   // Shift login form state
@@ -94,6 +116,15 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
   const [cart, setCart] = useState<CartItem[]>([]);
   const [expandedNoteKey, setExpandedNoteKey] = useState<string | null>(null);
 
+  // Member Guru & 10-Cup Reward state
+  const [selectedMemberId, setSelectedMemberId] = useState<string>('');
+  const [memberSearchQuery, setMemberSearchQuery] = useState<string>('');
+  const [memberDropdownOpen, setMemberDropdownOpen] = useState<boolean>(false);
+  const memberDropdownRef = useRef<HTMLDivElement | null>(null);
+  const [rewardModalOpen, setRewardModalOpen] = useState<boolean>(false);
+  const [rewardFlavor, setRewardFlavor] = useState<RewardFlavor>('Lecykult');
+  const [rewardDismissedKey, setRewardDismissedKey] = useState<string>('');
+
   // Discount & Payment state
   const [selectedPromoId, setSelectedPromoId] = useState<string>('');
   const [manualDiscountInput, setManualDiscountInput] = useState<string>('');
@@ -113,7 +144,37 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
     [activePromos, selectedPromoId]
   );
 
-  // Reconcile cart items and selected promo whenever live menu/promos update
+  const activeMembers = useMemo(
+    () => members.filter((m) => m.Status === 'Aktif'),
+    [members]
+  );
+
+  const selectedMember = useMemo(
+    () => activeMembers.find((m) => m.ID_Member === selectedMemberId) || null,
+    [activeMembers, selectedMemberId]
+  );
+
+  const filteredMemberOptions = useMemo(() => {
+    const q = memberSearchQuery.trim().toLowerCase();
+    if (!q) return activeMembers;
+    return activeMembers.filter((m) => m.Nama_Guru.toLowerCase().includes(q));
+  }, [activeMembers, memberSearchQuery]);
+
+  // Close member dropdown when clicking outside
+  useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        memberDropdownRef.current &&
+        !memberDropdownRef.current.contains(e.target as Node)
+      ) {
+        setMemberDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
+
+  // Reconcile cart items and selected promo/member whenever live master updates
   useEffect(() => {
     const menuMap = new Map<string, MenuItem>(menu.map((m) => [m.ID_Menu, m]));
     setCart((prev) => {
@@ -123,6 +184,10 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
       const nextCart: CartItem[] = [];
 
       for (const item of prev) {
+        if (item.isRewardFree) {
+          nextCart.push(item);
+          continue;
+        }
         const live = menuMap.get(item.menu.ID_Menu);
         if (!live || live.Status_Aktif === 'Habis') {
           removedNames.push(item.menu.Nama_Menu);
@@ -132,6 +197,9 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
         if (
           live.Nama_Menu !== item.menu.Nama_Menu ||
           live.Harga !== item.menu.Harga ||
+          live.Harga_Jual !== item.menu.Harga_Jual ||
+          live.Harga_Member !== item.menu.Harga_Member ||
+          live.HPP !== item.menu.HPP ||
           live.Kategori !== item.menu.Kategori
         ) {
           changed = true;
@@ -157,6 +225,13 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
     }
   }, [activePromos, selectedPromoId]);
 
+  useEffect(() => {
+    if (selectedMemberId && !activeMembers.some((m) => m.ID_Member === selectedMemberId)) {
+      setSelectedMemberId('');
+      setCart((prev) => prev.filter((c) => !c.isRewardFree));
+    }
+  }, [activeMembers, selectedMemberId]);
+
   const filteredMenu = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return menu.filter((item) => {
@@ -166,10 +241,65 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
     });
   }, [menu, selectedCategory, searchQuery]);
 
-  const subtotal = useMemo(
-    () => cart.reduce((sum, item) => sum + item.menu.Harga * item.qty, 0),
+  // Paid drink cups in cart (Rp 0 reward items & snacks do not add cup points)
+  const paidCupsInCart = useMemo(() => {
+    return cart.reduce((sum, item) => {
+      if (item.isRewardFree) return sum;
+      const unitPrice = getEffectiveItemPrice(item.menu, selectedMember);
+      if (unitPrice <= 0 || item.menu.Kategori === 'Snack') return sum;
+      return sum + item.qty;
+    }, 0);
+  }, [cart, selectedMember]);
+
+  const hasRewardInCart = useMemo(
+    () => cart.some((c) => Boolean(c.isRewardFree)),
     [cart]
   );
+
+  const projectedMemberCups = selectedMember
+    ? (selectedMember.Akumulasi_Cup || 0) + paidCupsInCart
+    : 0;
+  const rewardEligible = Boolean(selectedMember && projectedMemberCups >= 10);
+
+  // Strip reward free cup automatically if member is cleared or total cups drop below 10
+  useEffect(() => {
+    if ((!selectedMember || projectedMemberCups < 10) && hasRewardInCart) {
+      setCart((prev) => prev.filter((c) => !c.isRewardFree));
+    }
+  }, [selectedMember, projectedMemberCups, hasRewardInCart]);
+
+  // Automatically trigger prominent reward modal when member reaches >= 10 cups
+  useEffect(() => {
+    if (!selectedMember || hasRewardInCart || projectedMemberCups < 10) {
+      return;
+    }
+    const triggerKey = `${selectedMember.ID_Member}:${projectedMemberCups}`;
+    if (rewardDismissedKey !== triggerKey) {
+      setRewardModalOpen(true);
+    }
+  }, [selectedMember, hasRewardInCart, projectedMemberCups, rewardDismissedKey]);
+
+  const subtotal = useMemo(
+    () =>
+      cart.reduce((sum, item) => {
+        if (item.isRewardFree) return sum;
+        return sum + getEffectiveItemPrice(item.menu, selectedMember) * item.qty;
+      }, 0),
+    [cart, selectedMember]
+  );
+
+  const memberDiscountTotal = useMemo(() => {
+    if (!selectedMember) return 0;
+    return cart.reduce((sum, item) => {
+      if (item.isRewardFree) return sum;
+      const normal = getNormalPrice(item.menu);
+      const eff = getEffectiveItemPrice(item.menu, selectedMember);
+      if (eff > 0 && eff < normal) {
+        return sum + (normal - eff) * item.qty;
+      }
+      return sum;
+    }, 0);
+  }, [cart, selectedMember]);
 
   const totalQty = useMemo(
     () => cart.reduce((sum, item) => sum + item.qty, 0),
@@ -197,6 +327,56 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
 
   const kembalian = paymentMethod === 'Tunai' ? Math.max(0, cashPaidNumber - totalAkhir) : 0;
 
+  const handleSelectMember = (member: MemberItem | null) => {
+    const nextId = member ? member.ID_Member : '';
+    if (nextId !== selectedMemberId) {
+      setCart((prev) => prev.filter((c) => !c.isRewardFree));
+      setRewardDismissedKey('');
+      setRewardModalOpen(false);
+    }
+    setSelectedMemberId(nextId);
+    setMemberSearchQuery('');
+    setMemberDropdownOpen(false);
+  };
+
+  const handleClaimRewardToCart = () => {
+    if (!selectedMember) return;
+    const matchedMenu = menu.find(
+      (m) =>
+        m.Nama_Menu.toLowerCase().includes(rewardFlavor.toLowerCase()) ||
+        m.Nama_Menu.toLowerCase().includes(rewardFlavor.replace(/\s+/g, '').toLowerCase())
+    );
+    const rewardMenuItem: MenuItem = {
+      ID_Menu: `REWARD-${rewardFlavor.toUpperCase().replace(/\s+/g, '')}`,
+      Nama_Menu: `FREE 1 Cup ${rewardFlavor} (Reward 10 Cup)`,
+      Kategori: 'Non-Coffee',
+      Harga: 0,
+      Harga_Jual: 0,
+      Harga_Member: 0,
+      HPP: matchedMenu?.HPP || 0,
+      Status_Aktif: 'Aktif',
+    };
+    setCart((prev) => [
+      ...prev.filter((c) => !c.isRewardFree),
+      {
+        cartKey: `REWARD-${Date.now()}`,
+        menu: rewardMenuItem,
+        qty: 1,
+        note: `Reward 10 Cup (${selectedMember.Nama_Guru})`,
+        isRewardFree: true,
+        rewardFlavor,
+      },
+    ]);
+    setRewardModalOpen(false);
+  };
+
+  const handleDismissRewardModal = () => {
+    if (selectedMember) {
+      setRewardDismissedKey(`${selectedMember.ID_Member}:${projectedMemberCups}`);
+    }
+    setRewardModalOpen(false);
+  };
+
   const handleStartSession = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = cashierNameInput.trim();
@@ -218,7 +398,7 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
 
     setCart((prev) => {
       const existingIdx = prev.findIndex(
-        (c) => c.menu.ID_Menu === item.ID_Menu && c.note === ''
+        (c) => !c.isRewardFree && c.menu.ID_Menu === item.ID_Menu && c.note === ''
       );
       if (existingIdx >= 0) {
         const updated = [...prev];
@@ -244,7 +424,11 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
     setCheckoutError('');
     setCart((prev) =>
       prev
-        .map((c) => (c.cartKey === cartKey ? { ...c, qty: c.qty + delta } : c))
+        .map((c) => {
+          if (c.cartKey !== cartKey) return c;
+          if (c.isRewardFree && delta > 0) return c; // Free reward is always max 1 cup per claim
+          return { ...c, qty: c.qty + delta };
+        })
         .filter((c) => c.qty > 0)
     );
   };
@@ -308,6 +492,25 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
         promoLabelParts.push('Diskon Manual');
       }
 
+      const claimedRewardItem = cart.find((c) => c.isRewardFree);
+      const rewardNote = claimedRewardItem
+        ? `Klaim Free 1 Cup ${claimedRewardItem.rewardFlavor || 'Lecykult'}`
+        : '';
+
+      const totalHpp = cart.reduce(
+        (sum, c) => sum + (Number(c.menu.HPP) || 0) * c.qty,
+        0
+      );
+
+      const akumulasiSetelah = selectedMember
+        ? Math.max(
+            0,
+            (selectedMember.Akumulasi_Cup || 0) +
+              paidCupsInCart -
+              (claimedRewardItem ? 10 : 0)
+          )
+        : undefined;
+
       const trimmedCustomer = customerName.trim();
       const tx: TransactionRecord = {
         No_Invoice: generateInvoiceNumber(now),
@@ -316,7 +519,8 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
         Shift: cashierSession.shift,
         Nama_Kasir: cashierSession.cashierName,
         Tipe_Pesanan: orderType,
-        Meja_Area: trimmedCustomer || 'Pelanggan Umum',
+        Meja_Area:
+          trimmedCustomer || (selectedMember ? selectedMember.Nama_Guru : 'Pelanggan Umum'),
         Detail_Item: detailItemStr,
         Total_Qty: totalQty,
         Subtotal: subtotal,
@@ -326,22 +530,46 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
         Metode_Bayar: paymentMethod,
         Uang_Bayar: paymentMethod === 'Tunai' ? cashPaidNumber : totalAkhir,
         Kembalian: paymentMethod === 'Tunai' ? kembalian : 0,
-        itemsSnapshot: cart.map((c) => ({
-          nama: c.menu.Nama_Menu,
-          qty: c.qty,
-          harga: c.menu.Harga,
-          note: c.note.trim() || undefined,
-          subtotal: c.menu.Harga * c.qty,
-        })),
+        Tipe_Pelanggan: selectedMember ? 'Member' : 'Umum',
+        ID_Member: selectedMember ? selectedMember.ID_Member : undefined,
+        Nama_Member: selectedMember ? selectedMember.Nama_Guru : '-',
+        Jumlah_Cup_Member: selectedMember ? paidCupsInCart : 0,
+        Akumulasi_Cup_Setelah: akumulasiSetelah,
+        Total_Potongan_Member: memberDiscountTotal,
+        Total_HPP: totalHpp,
+        Catatan_Reward: rewardNote,
+        itemsSnapshot: cart.map((c) => {
+          const normal = c.isRewardFree ? 0 : getNormalPrice(c.menu);
+          const unitPrice = c.isRewardFree ? 0 : getEffectiveItemPrice(c.menu, selectedMember);
+          const potongan =
+            selectedMember && !c.isRewardFree && unitPrice > 0 && unitPrice < normal
+              ? (normal - unitPrice) * c.qty
+              : 0;
+          return {
+            nama: c.menu.Nama_Menu,
+            qty: c.qty,
+            harga: unitPrice,
+            hargaNormal: normal,
+            hpp: Number(c.menu.HPP) || 0,
+            potonganMember: potongan,
+            isRewardFree: Boolean(c.isRewardFree),
+            note: c.note.trim() || undefined,
+            subtotal: unitPrice * c.qty,
+          };
+        }),
         promoDiscountAmount: promoDiscount,
         manualDiscountAmount: manualDiscount,
       };
 
       await onSubmitTransaction(tx);
 
-      // Reset cart & customer name for next customer
+      // Reset cart & member/customer state for next order
       setCart([]);
       setCustomerName('');
+      setSelectedMemberId('');
+      setMemberSearchQuery('');
+      setRewardDismissedKey('');
+      setRewardModalOpen(false);
       setSelectedPromoId('');
       setManualDiscountInput('');
       setCashPaidInput('');
@@ -463,6 +691,16 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
               <span className="text-[#6E5647] tabular-nums">{cashierSession.shift}</span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {onOpenExpenses && (
+                <button
+                  type="button"
+                  onClick={onOpenExpenses}
+                  className="px-3 py-1.5 rounded-lg border border-[#E4D8C5] text-xs font-medium text-[#2C1E16] hover:bg-[#F7F1E5] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Wallet className="w-3.5 h-3.5 shrink-0 text-[#B07D4F]" />
+                  <span>Uang Keluar</span>
+                </button>
+              )}
               {onOpenPrinterSettings && (
                 <button
                   type="button"
@@ -549,6 +787,9 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
           <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3">
             {filteredMenu.map((item) => {
               const isOutOfStock = item.Status_Aktif === 'Habis';
+              const normalPrice = getNormalPrice(item);
+              const effectivePrice = getEffectiveItemPrice(item, selectedMember);
+              const isMemberDiscounted = Boolean(selectedMember && effectivePrice < normalPrice);
               return (
                 <button
                   key={item.ID_Menu}
@@ -566,6 +807,8 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
                       <span>{item.Kategori}</span>
                       {isOutOfStock ? (
                         <span className="font-semibold text-red-700">Habis</span>
+                      ) : isMemberDiscounted ? (
+                        <span className="font-semibold text-[#B07D4F]">Harga Guru</span>
                       ) : (
                         <span className="text-[#B07D4F] opacity-0 group-hover:opacity-100 transition-opacity font-semibold">
                           + Tambah
@@ -577,10 +820,15 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
                     </h3>
                   </div>
 
-                  <div className="mt-4 pt-2.5 border-t border-[#E4D8C5]/70 flex items-center justify-between">
+                  <div className="mt-4 pt-2.5 border-t border-[#E4D8C5]/70 flex items-baseline justify-between gap-2">
                     <span className="font-mono font-bold text-sm text-[#2C1E16] tabular-nums">
-                      {formatRupiah(item.Harga)}
+                      {formatRupiah(effectivePrice)}
                     </span>
+                    {isMemberDiscounted && (
+                      <span className="font-mono text-[11px] text-[#6E5647] line-through tabular-nums">
+                        {formatRupiah(normalPrice)}
+                      </span>
+                    )}
                   </div>
                 </button>
               );
@@ -637,6 +885,125 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
               className="w-full px-3 py-2 rounded-xl bg-white border border-[#E4D8C5] text-xs font-medium text-[#2C1E16] placeholder-[#6E5647]/60 focus:outline-none focus:ring-2 focus:ring-[#B07D4F]"
             />
           </div>
+
+          {/* Member Guru Searchable Dropdown */}
+          <div ref={memberDropdownRef} className="relative">
+            <label className="flex items-center justify-between text-xs font-semibold text-[#6E5647] mb-1.5">
+              <span className="inline-flex items-center gap-1.5">
+                <GraduationCap className="w-3.5 h-3.5 text-[#B07D4F]" />
+                <span>Pilih Member (Opsional)</span>
+              </span>
+              {selectedMember && (
+                <button
+                  type="button"
+                  onClick={() => handleSelectMember(null)}
+                  className="text-[11px] text-[#B07D4F] hover:underline cursor-pointer"
+                >
+                  Kembali ke Umum
+                </button>
+              )}
+            </label>
+
+            <button
+              type="button"
+              onClick={() => setMemberDropdownOpen((v) => !v)}
+              className={`w-full px-3 py-2 rounded-xl border text-left text-xs font-medium flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                selectedMember
+                  ? 'bg-[#FFFDF9] border-[#B07D4F] text-[#2C1E16]'
+                  : 'bg-white border-[#E4D8C5] text-[#2C1E16]'
+              }`}
+            >
+              <span className="truncate">
+                {selectedMember
+                  ? `${selectedMember.Nama_Guru} (Harga Member Aktif)`
+                  : 'Umum / Non-Member'}
+              </span>
+              <ChevronDown className="w-3.5 h-3.5 text-[#6E5647] shrink-0" />
+            </button>
+
+            {memberDropdownOpen && (
+              <div className="absolute left-0 right-0 mt-1 z-30 bg-[#FFFDF9] border border-[#E4D8C5] rounded-xl shadow-lg overflow-hidden">
+                <div className="p-2 border-b border-[#E4D8C5] bg-[#F7F1E5]/60">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-[#6E5647] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={memberSearchQuery}
+                      onChange={(e) => setMemberSearchQuery(e.target.value)}
+                      placeholder="Ketik / cari nama guru..."
+                      className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-white border border-[#E4D8C5] text-xs text-[#2C1E16] focus:outline-none focus:ring-1 focus:ring-[#B07D4F]"
+                      autoFocus
+                    />
+                  </div>
+                </div>
+                <div className="max-h-48 overflow-y-auto divide-y divide-[#E4D8C5]/60 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectMember(null)}
+                    className={`w-full px-3 py-2 text-left flex items-center justify-between hover:bg-[#F7F1E5] cursor-pointer ${
+                      !selectedMember ? 'bg-[#F7F1E5] font-semibold text-[#2C1E16]' : 'text-[#6E5647]'
+                    }`}
+                  >
+                    <span>Umum / Non-Member</span>
+                    <span className="text-[10px]">Harga Normal</span>
+                  </button>
+                  {filteredMemberOptions.length === 0 ? (
+                    <div className="px-3 py-3 text-center text-[#6E5647]">
+                      {activeMembers.length === 0
+                        ? 'Belum ada Member Guru aktif.'
+                        : 'Nama guru tidak ditemukan.'}
+                    </div>
+                  ) : (
+                    filteredMemberOptions.map((m) => (
+                      <button
+                        key={m.ID_Member}
+                        type="button"
+                        onClick={() => handleSelectMember(m)}
+                        className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 hover:bg-[#F7F1E5] cursor-pointer ${
+                          selectedMemberId === m.ID_Member
+                            ? 'bg-[#B07D4F]/15 font-semibold text-[#2C1E16]'
+                            : 'text-[#2C1E16]'
+                        }`}
+                      >
+                        <span className="truncate">{m.Nama_Guru}</span>
+                        <span className="font-mono text-[11px] text-[#6E5647] shrink-0 tabular-nums">
+                          {m.Akumulasi_Cup || 0}/10 cup
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
+            {selectedMember && (
+              <div className="mt-2 p-2.5 rounded-xl bg-[#FFFDF9] border border-[#B07D4F]/40 text-xs space-y-1.5">
+                <div className="flex items-center justify-between tabular-nums">
+                  <span className="text-[#6E5647]">
+                    Akumulasi saat ini:{' '}
+                    <strong className="text-[#2C1E16] font-mono">
+                      {selectedMember.Akumulasi_Cup || 0}/10 cup
+                    </strong>
+                  </span>
+                  {paidCupsInCart > 0 && (
+                    <span className="text-[11px] font-mono font-semibold text-[#B07D4F]">
+                      +{paidCupsInCart} cup = {projectedMemberCups}/10
+                    </span>
+                  )}
+                </div>
+                {rewardEligible && !hasRewardInCart && (
+                  <button
+                    type="button"
+                    onClick={() => setRewardModalOpen(true)}
+                    className="w-full py-1.5 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Gift className="w-3.5 h-3.5 shrink-0" />
+                    <span>Berhak Free 1 Cup! Klik untuk Klaim</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Cart Items */}
@@ -664,41 +1031,67 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
           ) : (
             cart.map((item) => {
               const isNoteOpen = expandedNoteKey === item.cartKey;
+              const normalPrice = getNormalPrice(item.menu);
+              const unitPrice = item.isRewardFree
+                ? 0
+                : getEffectiveItemPrice(item.menu, selectedMember);
+              const isDiscountedMember = Boolean(
+                !item.isRewardFree && selectedMember && unitPrice < normalPrice
+              );
               return (
                 <div
                   key={item.cartKey}
-                  className="p-3 rounded-xl bg-[#F7F1E5]/55 border border-[#E4D8C5] space-y-2"
+                  className={`p-3 rounded-xl border space-y-2 ${
+                    item.isRewardFree
+                      ? 'bg-emerald-50/80 border-emerald-300'
+                      : 'bg-[#F7F1E5]/55 border-[#E4D8C5]'
+                  }`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <p className="font-semibold text-sm text-[#2C1E16] truncate">
                         {item.menu.Nama_Menu}
                       </p>
-                      <p className="text-xs text-[#6E5647] font-mono tabular-nums">
-                        {formatRupiah(item.menu.Harga)}
-                      </p>
+                      {item.isRewardFree ? (
+                        <p className="text-[11px] font-semibold text-emerald-700 font-mono">
+                          GRATIS (Rp 0 · Reward 10 Cup)
+                        </p>
+                      ) : (
+                        <p className="text-xs text-[#6E5647] font-mono tabular-nums flex items-center gap-1.5">
+                          <span>{formatRupiah(unitPrice)}</span>
+                          {isDiscountedMember && (
+                            <span className="text-[10px] line-through opacity-70">
+                              {formatRupiah(normalPrice)}
+                            </span>
+                          )}
+                        </p>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => handleUpdateQty(item.cartKey, -1)}
-                        className="w-7 h-7 rounded-lg bg-white border border-[#E4D8C5] flex items-center justify-center text-[#2C1E16] hover:bg-[#EFE7D8] cursor-pointer"
-                        aria-label="Kurangi jumlah"
-                      >
-                        <Minus className="w-3.5 h-3.5" />
-                      </button>
-                      <span className="w-6 text-center font-mono text-xs font-bold tabular-nums">
-                        {item.qty}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleUpdateQty(item.cartKey, 1)}
-                        className="w-7 h-7 rounded-lg bg-white border border-[#E4D8C5] flex items-center justify-center text-[#2C1E16] hover:bg-[#EFE7D8] cursor-pointer"
-                        aria-label="Tambah jumlah"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                      </button>
+                      {!item.isRewardFree && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateQty(item.cartKey, -1)}
+                            className="w-7 h-7 rounded-lg bg-white border border-[#E4D8C5] flex items-center justify-center text-[#2C1E16] hover:bg-[#EFE7D8] cursor-pointer"
+                            aria-label="Kurangi jumlah"
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <span className="w-6 text-center font-mono text-xs font-bold tabular-nums">
+                            {item.qty}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateQty(item.cartKey, 1)}
+                            className="w-7 h-7 rounded-lg bg-white border border-[#E4D8C5] flex items-center justify-center text-[#2C1E16] hover:bg-[#EFE7D8] cursor-pointer"
+                            aria-label="Tambah jumlah"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
                       <button
                         type="button"
                         onClick={() => handleRemoveCartItem(item.cartKey)}
@@ -725,7 +1118,7 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
                       </span>
                     </button>
                     <span className="font-mono font-semibold text-[#2C1E16] tabular-nums">
-                      {formatRupiah(item.menu.Harga * item.qty)}
+                      {item.isRewardFree ? 'Rp 0' : formatRupiah(unitPrice * item.qty)}
                     </span>
                   </div>
 
@@ -912,6 +1305,12 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
               <span>Subtotal ({totalQty} item)</span>
               <span className="font-mono">{formatRupiah(subtotal)}</span>
             </div>
+            {memberDiscountTotal > 0 && (
+              <div className="flex justify-between text-[#B07D4F] font-medium">
+                <span>Potongan Harga Member</span>
+                <span className="font-mono">{formatRupiah(memberDiscountTotal)}</span>
+              </div>
+            )}
             {totalDiscount > 0 && (
               <div className="flex justify-between text-emerald-700 font-medium">
                 <span>Total Diskon</span>
@@ -947,6 +1346,98 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
           </button>
         </div>
       </aside>
+
+      {/* Prominent 10-Cup Member Reward Popup */}
+      {rewardModalOpen && selectedMember && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#2C1E16]/70 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Notifikasi Reward 10 Cup Member"
+        >
+          <div className="w-full max-w-md bg-[#FFFDF9] border-2 border-[#B07D4F] rounded-2xl shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 bg-[#2C1E16] text-[#F7F1E5] flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-[#B07D4F] text-white flex items-center justify-center shrink-0">
+                  <Gift className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="text-xs font-semibold text-[#F7F1E5]/80 uppercase tracking-wider">
+                    Reward Member Guru Tercapai
+                  </div>
+                  <div className="font-display font-bold text-base">
+                    Gratis 1 Cup Minuman
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleDismissRewardModal}
+                className="p-1.5 rounded-lg text-[#F7F1E5]/75 hover:text-white hover:bg-[#3E2B20] cursor-pointer"
+                aria-label="Tutup notifikasi reward"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950 text-sm font-semibold leading-relaxed">
+                SELAMAT! {selectedMember.Nama_Guru} telah mencapai 10 cup. Berhak mendapatkan FREE 1 Cup Lecykult atau Mango Kult!
+              </div>
+
+              <div className="text-xs text-[#6E5647] flex items-center justify-between bg-[#F7F1E5] px-3.5 py-2.5 rounded-xl border border-[#E4D8C5] tabular-nums">
+                <span>Total Akumulasi (sebelum klaim):</span>
+                <strong className="font-mono text-[#2C1E16]">
+                  {projectedMemberCups} cup
+                </strong>
+              </div>
+
+              <div>
+                <span className="block text-xs font-semibold text-[#2C1E16] mb-2">
+                  Pilih Varian Free Cup (Rp 0):
+                </span>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {(['Lecykult', 'Mango Kult'] as const).map((fl) => {
+                    const active = rewardFlavor === fl;
+                    return (
+                      <button
+                        key={fl}
+                        type="button"
+                        onClick={() => setRewardFlavor(fl)}
+                        className={`py-2.5 px-3 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#B07D4F] text-white border-[#B07D4F] shadow-xs'
+                            : 'bg-white text-[#2C1E16] border-[#E4D8C5] hover:border-[#B07D4F]'
+                        }`}
+                      >
+                        {fl}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleClaimRewardToCart}
+                  className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Gift className="w-4 h-4 shrink-0" />
+                  <span>Klaim & Tambahkan Free Cup (Rp 0)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDismissRewardModal}
+                  className="w-full py-2.5 px-4 rounded-xl border border-[#E4D8C5] bg-white hover:bg-[#F7F1E5] text-xs font-semibold text-[#6E5647] hover:text-[#2C1E16] transition-colors cursor-pointer"
+                >
+                  Tutup / Klaim Nanti
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

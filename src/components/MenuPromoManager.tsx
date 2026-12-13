@@ -57,6 +57,8 @@ export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
   const [menuName, setMenuName] = useState('');
   const [menuCategory, setMenuCategory] = useState<MenuCategory>('Coffee');
   const [menuPrice, setMenuPrice] = useState('');
+  const [menuHpp, setMenuHpp] = useState('');
+  const [menuMemberPrice, setMenuMemberPrice] = useState('');
   const [menuStatus, setMenuStatus] = useState<MenuStatus>('Aktif');
   const [isSavingMenu, setIsSavingMenu] = useState(false);
   const [confirmDeleteMenuId, setConfirmDeleteMenuId] = useState<string | null>(null);
@@ -104,6 +106,8 @@ export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
     setMenuName('');
     setMenuCategory('Coffee');
     setMenuPrice('');
+    setMenuHpp('');
+    setMenuMemberPrice('');
     setMenuStatus('Aktif');
   };
 
@@ -111,7 +115,9 @@ export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
     setEditingMenuId(item.ID_Menu);
     setMenuName(item.Nama_Menu);
     setMenuCategory(item.Kategori);
-    setMenuPrice(String(item.Harga));
+    setMenuPrice(String(item.Harga_Jual ?? item.Harga));
+    setMenuHpp(item.HPP ? String(item.HPP) : '');
+    setMenuMemberPrice(item.Harga_Member ? String(item.Harga_Member) : '');
     setMenuStatus(item.Status_Aktif);
     setActiveSubTab('menu');
   };
@@ -120,8 +126,10 @@ export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
     e.preventDefault();
     const trimmedName = menuName.trim();
     const numericPrice = Number(menuPrice.replace(/\D/g, '')) || 0;
+    const numericHpp = Number(menuHpp.replace(/\D/g, '')) || 0;
+    const numericMemberPrice = Number(menuMemberPrice.replace(/\D/g, '')) || 0;
     if (!trimmedName || numericPrice <= 0) {
-      setFeedback({ type: 'warn', text: 'Isi Nama Menu dan Harga yang valid (> 0).' });
+      setFeedback({ type: 'warn', text: 'Isi Nama Menu dan Harga Jual yang valid (> 0).' });
       return;
     }
 
@@ -132,6 +140,9 @@ export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
         Nama_Menu: trimmedName,
         Kategori: menuCategory,
         Harga: numericPrice,
+        Harga_Jual: numericPrice,
+        HPP: numericHpp,
+        Harga_Member: numericMemberPrice,
         Status_Aktif: menuStatus,
       };
       const res = await onSaveMenu(payload);
@@ -398,20 +409,92 @@ export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-[#2C1E16] mb-1.5">
-                Harga Jual (Rp)
-              </label>
-              <input
-                type="text"
-                inputMode="numeric"
-                value={menuPrice}
-                onChange={(e) => setMenuPrice(e.target.value.replace(/\D/g, ''))}
-                placeholder="Contoh: 18000"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E4D8C5] font-mono text-sm text-[#2C1E16] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#B07D4F]"
-                required
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-1 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-[#2C1E16] mb-1.5">
+                  Harga Jual Normal (Rp)
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={menuPrice}
+                  onChange={(e) => setMenuPrice(e.target.value.replace(/\D/g, ''))}
+                  placeholder="Contoh: 18000"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E4D8C5] font-mono text-sm text-[#2C1E16] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#B07D4F]"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#2C1E16] mb-1.5">
+                  HPP / Modal per Cup (Rp)
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={menuHpp}
+                  onChange={(e) => setMenuHpp(e.target.value.replace(/\D/g, ''))}
+                  placeholder="Contoh: 6500"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E4D8C5] font-mono text-sm text-[#2C1E16] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#B07D4F]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#2C1E16] mb-1.5">
+                  Harga Member Guru (Rp)
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={menuMemberPrice}
+                  onChange={(e) => setMenuMemberPrice(e.target.value.replace(/\D/g, ''))}
+                  placeholder="0 = pakai Harga Normal"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E4D8C5] font-mono text-sm text-[#2C1E16] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#B07D4F]"
+                />
+                <p className="text-[11px] text-[#6E5647] mt-1">
+                  Jika kosong / 0, member otomatis memakai Harga Jual Normal.
+                </p>
+              </div>
             </div>
+
+            {(() => {
+              const pNormal = Number(menuPrice.replace(/\D/g, '')) || 0;
+              const pHpp = Number(menuHpp.replace(/\D/g, '')) || 0;
+              const pMemberRaw = Number(menuMemberPrice.replace(/\D/g, '')) || 0;
+              const pMemberEff = pMemberRaw > 0 ? pMemberRaw : pNormal;
+              const mNormal = pNormal - pHpp;
+              const mNormalPct = pNormal > 0 ? Math.round((mNormal / pNormal) * 100) : 0;
+              const mMember = pMemberEff - pHpp;
+              const mMemberPct = pMemberEff > 0 ? Math.round((mMember / pMemberEff) * 100) : 0;
+              if (pNormal <= 0) return null;
+              return (
+                <div className="p-3 rounded-xl bg-[#F7F1E5]/75 border border-[#E4D8C5] space-y-1.5 text-xs tabular-nums">
+                  <div className="font-semibold text-[#2C1E16]">Simulasi Margin per Cup</div>
+                  <div className="flex justify-between">
+                    <span className="text-[#6E5647]">Margin Normal</span>
+                    <span className={`font-mono font-bold ${mNormal <= 0 ? 'text-red-700' : 'text-emerald-700'}`}>
+                      {formatRupiah(mNormal)} ({mNormalPct}%)
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[#6E5647]">
+                      Margin Member {pMemberRaw <= 0 ? '(Harga Normal)' : ''}
+                    </span>
+                    <span
+                      className={`font-mono font-bold ${
+                        mMember <= 0
+                          ? 'text-red-700'
+                          : mMemberPct < 15
+                          ? 'text-amber-700'
+                          : 'text-emerald-700'
+                      }`}
+                    >
+                      {formatRupiah(mMember)} ({mMemberPct}%)
+                    </span>
+                  </div>
+                </div>
+              );
+            })()}
 
             <button
               type="submit"
@@ -436,15 +519,26 @@ export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
                 <thead>
                   <tr className="border-b border-[#E4D8C5] bg-[#F7F1E5]/70 text-xs font-semibold text-[#6E5647]">
                     <th className="py-3 px-4">Menu</th>
-                    <th className="py-3 px-4">Kategori</th>
-                    <th className="py-3 px-4 text-right">Harga</th>
-                    <th className="py-3 px-4">Ketersediaan</th>
+                    <th className="py-3 px-3 text-right">HPP</th>
+                    <th className="py-3 px-3 text-right">Harga Jual</th>
+                    <th className="py-3 px-3 text-right">Harga Member</th>
+                    <th className="py-3 px-3 text-right">Analisis Margin</th>
+                    <th className="py-3 px-3">Status</th>
                     <th className="py-3 px-4 text-right">Aksi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E4D8C5] text-sm">
                   {menu.map((item) => {
                     const isAvailable = item.Status_Aktif === 'Aktif';
+                    const hargaJual = item.Harga_Jual ?? item.Harga;
+                    const hpp = item.HPP || 0;
+                    const hargaMemberRaw = item.Harga_Member || 0;
+                    const hargaMemberEff = hargaMemberRaw > 0 ? hargaMemberRaw : hargaJual;
+                    const marginNormal = hargaJual - hpp;
+                    const marginNormalPct = hargaJual > 0 ? Math.round((marginNormal / hargaJual) * 100) : 0;
+                    const marginMember = hargaMemberEff - hpp;
+                    const marginMemberPct =
+                      hargaMemberEff > 0 ? Math.round((marginMember / hargaMemberEff) * 100) : 0;
                     return (
                       <tr key={item.ID_Menu} className="hover:bg-[#F7F1E5]/35">
                         <td className="py-3 px-4">
@@ -452,16 +546,41 @@ export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
                             {item.Nama_Menu}
                           </div>
                           <div className="text-[11px] font-mono text-[#6E5647]">
-                            {item.ID_Menu}
+                            {item.Kategori} · {item.ID_Menu}
                           </div>
                         </td>
-                        <td className="py-3 px-4 text-xs text-[#6E5647]">
-                          {item.Kategori}
+                        <td className="py-3 px-3 text-right font-mono text-xs text-[#6E5647] tabular-nums whitespace-nowrap">
+                          {hpp > 0 ? formatRupiah(hpp) : '—'}
                         </td>
-                        <td className="py-3 px-4 text-right font-mono font-semibold text-[#2C1E16] tabular-nums">
-                          {formatRupiah(item.Harga)}
+                        <td className="py-3 px-3 text-right font-mono font-semibold text-[#2C1E16] tabular-nums whitespace-nowrap">
+                          {formatRupiah(hargaJual)}
                         </td>
-                        <td className="py-3 px-4">
+                        <td className="py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                          {hargaMemberRaw > 0 ? (
+                            <span className="font-semibold text-[#B07D4F]">
+                              {formatRupiah(hargaMemberRaw)}
+                            </span>
+                          ) : (
+                            <span className="text-xs text-[#6E5647]">= Normal</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-right text-[11px] font-mono tabular-nums whitespace-nowrap">
+                          <div className={marginNormal <= 0 ? 'text-red-700 font-semibold' : 'text-emerald-700 font-semibold'}>
+                            N: {formatRupiah(marginNormal)} ({marginNormalPct}%)
+                          </div>
+                          <div
+                            className={
+                              marginMember <= 0
+                                ? 'text-red-700 font-semibold'
+                                : marginMemberPct < 15
+                                ? 'text-amber-700 font-semibold'
+                                : 'text-[#6E5647]'
+                            }
+                          >
+                            M: {formatRupiah(marginMember)} ({marginMemberPct}%)
+                          </div>
+                        </td>
+                        <td className="py-3 px-3">
                           <button
                             type="button"
                             onClick={() => handleQuickToggleMenu(item)}

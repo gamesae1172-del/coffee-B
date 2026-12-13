@@ -10,12 +10,16 @@ import {
   LogOut,
   RefreshCw,
   Bluetooth,
+  Wallet,
+  GraduationCap,
 } from 'lucide-react';
 import {
   AccountsConfig,
   AppTab,
   AuthAccountSession,
   CashierSession,
+  ExpenseRecord,
+  MemberItem,
   MenuItem,
   MenuStatus,
   PromoItem,
@@ -24,14 +28,20 @@ import {
   TransactionRecord,
 } from './types/pos';
 import {
+  apiAddExpense,
   apiAddTransaction,
   apiBootstrapSheets,
   apiConnectSheetsFromUrl,
+  apiDeleteExpense,
+  apiDeleteMember,
   apiDeleteMenu,
   apiDeletePromo,
   apiForcePullFromSheets,
   apiHydrateServerState,
+  apiResetMemberPoints,
   apiSaveAccounts,
+  apiSaveExpense,
+  apiSaveMember,
   apiSaveMenu,
   apiSavePromo,
   apiSaveSettings,
@@ -47,14 +57,19 @@ import {
   getSavedGasUrl,
   hasLocalMasterEdits,
   loadDevicePrinterPrefs,
+  loadLocalExpenses,
+  loadLocalMembers,
   loadLocalMenu,
   loadLocalPromo,
   loadLocalSettings,
   loadLocalTransactions,
+  loadPendingExpenses,
   loadPendingTransactions,
   persistSnapshotLocally,
   saveDevicePrinterPrefs,
   saveGasUrl,
+  saveLocalExpenses,
+  saveLocalMembers,
   saveLocalMenu,
   saveLocalPromo,
   saveLocalSettings,
@@ -73,6 +88,8 @@ import { BrandLogo } from './components/BrandLogo';
 import { AccountLoginGate } from './components/AccountLoginGate';
 import { CashierPOS } from './components/CashierPOS';
 import { MenuPromoManager } from './components/MenuPromoManager';
+import { MembersManager } from './components/MembersManager';
+import { ExpensesManager } from './components/ExpensesManager';
 import { ReportsView } from './components/ReportsView';
 import { SettingsView } from './components/SettingsView';
 import { PrinterSettingsPanel } from './components/PrinterSettingsPanel';
@@ -95,11 +112,13 @@ export default function App() {
   const [transactions, setTransactions] = useState<TransactionRecord[]>(() =>
     loadLocalTransactions()
   );
+  const [members, setMembers] = useState<MemberItem[]>(() => loadLocalMembers());
+  const [expenses, setExpenses] = useState<ExpenseRecord[]>(() => loadLocalExpenses());
   const [settings, setSettings] = useState<StoreSettings>(() => loadLocalSettings());
   const [gasUrl, setGasUrl] = useState<string>(() => getSavedGasUrl());
   const [lastSync, setLastSync] = useState<string>(() => getLastSyncTime());
   const [pendingCount, setPendingCount] = useState<number>(
-    () => loadPendingTransactions().length
+    () => loadPendingTransactions().length + loadPendingExpenses().length
   );
 
   const [pendingMasterCount, setPendingMasterCount] = useState<number>(() =>
@@ -155,6 +174,12 @@ export default function App() {
     setMenu(Array.isArray(snap.menu) ? snap.menu : []);
     setPromos(Array.isArray(snap.promo) ? snap.promo : []);
     setTransactions(Array.isArray(snap.transaksi) ? snap.transaksi : []);
+    if (Array.isArray(snap.members)) {
+      setMembers(snap.members);
+    }
+    if (Array.isArray(snap.pengeluaran)) {
+      setExpenses(snap.pengeluaran);
+    }
     if (snap.pengaturan) {
       setSettings(snap.pengaturan);
     }
@@ -162,7 +187,7 @@ export default function App() {
     if (snap.lastSync) {
       setLastSync(snap.lastSync);
     }
-    setPendingCount(loadPendingTransactions().length);
+    setPendingCount(loadPendingTransactions().length + loadPendingExpenses().length);
     const serverPending =
       typeof snap.pendingMasterSyncCount === 'number' ? snap.pendingMasterSyncCount : 0;
     setPendingMasterCount(
@@ -213,10 +238,12 @@ export default function App() {
       setMenu(loadLocalMenu());
       setPromos(loadLocalPromo());
       setTransactions(loadLocalTransactions());
+      setMembers(loadLocalMembers());
+      setExpenses(loadLocalExpenses());
       setSettings(loadLocalSettings());
       setGasUrl(getSavedGasUrl());
       setLastSync(getLastSyncTime());
-      setPendingCount(loadPendingTransactions().length);
+      setPendingCount(loadPendingTransactions().length + loadPendingExpenses().length);
     });
 
     const handleWakeOrOnline = () => {
@@ -454,14 +481,148 @@ export default function App() {
       const updated = [nextTx, ...transactions];
       setTransactions(updated);
       saveLocalTransactions(updated);
-      setPendingCount(loadPendingTransactions().length);
+      if (tx.Tipe_Pelanggan === 'Member' && tx.ID_Member) {
+        const claimed = Boolean(tx.Catatan_Reward && tx.Catatan_Reward.trim() !== '');
+        const paidCups = Math.max(0, Number(tx.Jumlah_Cup_Member) || 0);
+        const updatedMembers = members.map((m) => {
+          if (m.ID_Member !== tx.ID_Member) return m;
+          const nextCups = Math.max(0, (m.Akumulasi_Cup || 0) + paidCups - (claimed ? 10 : 0));
+          return {
+            ...m,
+            Akumulasi_Cup: nextCups,
+            Total_Reward_Diklaim: (m.Total_Reward_Diklaim || 0) + (claimed ? 1 : 0),
+          };
+        });
+        setMembers(updatedMembers);
+        saveLocalMembers(updatedMembers);
+      }
+      setPendingCount(loadPendingTransactions().length + loadPendingExpenses().length);
     }
-    const finalTx = { ...tx, syncPending: !res.synced };
+    const finalTx: TransactionRecord = res.transaction
+      ? {
+          ...tx,
+          ...res.transaction,
+          itemsSnapshot: tx.itemsSnapshot,
+          promoDiscountAmount: tx.promoDiscountAmount,
+          manualDiscountAmount: tx.manualDiscountAmount,
+          syncPending: !res.synced,
+        }
+      : { ...tx, syncPending: !res.synced };
     setReceiptTransaction(finalTx);
 
     if (effectiveSettings.Auto_Print_Bluetooth && bt.connected) {
       printReceiptViaBluetooth(finalTx, effectiveSettings).catch(() => {});
     }
+  };
+
+  // Member Guru Actions (Owner Only)
+  const handleSaveMember = async (item: MemberItem) => {
+    setHasLocalMasterEdits(true);
+    const updated = members.some((m) => m.ID_Member === item.ID_Member)
+      ? members.map((m) => (m.ID_Member === item.ID_Member ? item : m))
+      : [...members, item];
+    setMembers(updated);
+    saveLocalMembers(updated);
+    const res = await apiSaveMember(item, authHeadersContext);
+    if (res.data) {
+      applyServerSnapshot(res.data);
+    } else if (!res.synced) {
+      setPendingMasterCount((c) => Math.max(1, c));
+    }
+    return { synced: res.synced };
+  };
+
+  const handleDeleteMember = async (id: string) => {
+    setHasLocalMasterEdits(true);
+    const targetId = id.trim();
+    const updated = members.filter((m) => m.ID_Member.trim() !== targetId);
+    setMembers(updated);
+    saveLocalMembers(updated);
+    const res = await apiDeleteMember(targetId, authHeadersContext);
+    if (res.data) {
+      applyServerSnapshot(res.data);
+    } else if (!res.synced) {
+      setPendingMasterCount((c) => Math.max(1, c));
+    }
+    return { synced: res.synced };
+  };
+
+  const handleResetMemberPoints = async (
+    id: string,
+    akumulasiCup: number,
+    totalReward?: number
+  ) => {
+    setHasLocalMasterEdits(true);
+    const updated = members.map((m) => {
+      if (m.ID_Member !== id) return m;
+      return {
+        ...m,
+        Akumulasi_Cup: Math.max(0, akumulasiCup),
+        Total_Reward_Diklaim:
+          totalReward !== undefined ? Math.max(0, totalReward) : m.Total_Reward_Diklaim,
+      };
+    });
+    setMembers(updated);
+    saveLocalMembers(updated);
+    const res = await apiResetMemberPoints(id, akumulasiCup, totalReward, authHeadersContext);
+    if (res.data) {
+      applyServerSnapshot(res.data);
+    } else if (!res.synced) {
+      setPendingMasterCount((c) => Math.max(1, c));
+    }
+    return { synced: res.synced };
+  };
+
+  // Expense (Uang Keluar) Actions
+  const handleAddExpense = async (expense: ExpenseRecord) => {
+    const res = await apiAddExpense(expense, authHeadersContext);
+    if (res.data) {
+      applyServerSnapshot(res.data);
+    } else {
+      const nextExp: ExpenseRecord = { ...expense, syncPending: !res.synced };
+      const updated = [nextExp, ...expenses];
+      setExpenses(updated);
+      saveLocalExpenses(updated);
+      setPendingCount(loadPendingTransactions().length + loadPendingExpenses().length);
+    }
+    return { synced: res.synced };
+  };
+
+  const handleSaveExpense = async (expense: ExpenseRecord) => {
+    setHasLocalMasterEdits(true);
+    const updated = expenses.some((e) => e.ID_Pengeluaran === expense.ID_Pengeluaran)
+      ? expenses.map((e) => (e.ID_Pengeluaran === expense.ID_Pengeluaran ? expense : e))
+      : [expense, ...expenses];
+    setExpenses(updated);
+    saveLocalExpenses(updated);
+    const res = await apiSaveExpense(expense, authHeadersContext);
+    if (res.data) {
+      applyServerSnapshot(res.data);
+    } else if (!res.synced) {
+      setPendingMasterCount((c) => Math.max(1, c));
+    }
+    return { synced: res.synced };
+  };
+
+  const handleDeleteExpense = async (id: string) => {
+    setHasLocalMasterEdits(true);
+    const updated = expenses.filter((e) => e.ID_Pengeluaran !== id);
+    setExpenses(updated);
+    saveLocalExpenses(updated);
+    const res = await apiDeleteExpense(id, authHeadersContext);
+    if (res.data) {
+      applyServerSnapshot(res.data);
+    } else if (!res.synced) {
+      setPendingMasterCount((c) => Math.max(1, c));
+    }
+    return { synced: res.synced };
+  };
+
+  const handleSaveModalAwalLaci = async (amount: number) => {
+    return handleSaveSettings({
+      ...settings,
+      Modal_Awal_Laci: Math.max(0, Math.round(amount)),
+    });
   };
 
   // Menu Actions
@@ -646,6 +807,15 @@ export default function App() {
     }
   };
 
+  const defaultExpenseRecorder = useMemo(() => {
+    if (hasOwnerElevation) return 'Owner';
+    if (cashierSession) {
+      const shortShift = cashierSession.shift.split(' (')[0];
+      return `Kasir - ${shortShift} (${cashierSession.cashierName})`;
+    }
+    return `Kasir (${activeAccountProfile?.nama || 'Kasir'})`;
+  }, [hasOwnerElevation, cashierSession, activeAccountProfile?.nama]);
+
   if (!accountSession || !activeAccountProfile) {
     return (
       <AccountLoginGate
@@ -668,6 +838,12 @@ export default function App() {
   }> = [
     { id: 'pos', label: 'Kasir POS', unlocked: true, Icon: Store },
     {
+      id: 'uang-keluar',
+      label: 'Uang Keluar',
+      unlocked: true,
+      Icon: Wallet,
+    },
+    {
       id: 'printer',
       label: 'Printer Bluetooth',
       unlocked: true,
@@ -678,6 +854,12 @@ export default function App() {
       label: 'Kelola Menu & Promo',
       unlocked: canMenuPromo,
       Icon: SlidersHorizontal,
+    },
+    {
+      id: 'member',
+      label: 'Member Guru',
+      unlocked: hasOwnerElevation,
+      Icon: GraduationCap,
     },
     { id: 'laporan', label: 'Laporan', unlocked: canReports, Icon: BarChart3 },
     {
@@ -876,6 +1058,7 @@ export default function App() {
             <CashierPOS
               menu={menu}
               promos={promos}
+              members={members}
               settings={effectiveSettings}
               defaultCashierName={activeAccountProfile.nama}
               allowManualDiscount={canManualDiscount}
@@ -888,6 +1071,26 @@ export default function App() {
                 syncWithSheets().catch(() => {});
               }}
               onOpenPrinterSettings={() => setActiveTab('printer')}
+              onOpenExpenses={() => setActiveTab('uang-keluar')}
+            />
+          )}
+
+          {activeTab === 'uang-keluar' && (
+            <ExpensesManager
+              expenses={expenses}
+              transactions={transactions}
+              modalAwalLaci={settings.Modal_Awal_Laci || 0}
+              isOwner={hasOwnerElevation}
+              defaultRecorderLabel={defaultExpenseRecorder}
+              isSyncing={isSyncing}
+              onRefresh={async () => {
+                await syncWithSheets().catch(() => {});
+              }}
+              onAddExpense={handleAddExpense}
+              onSaveExpense={hasOwnerElevation ? handleSaveExpense : undefined}
+              onDeleteExpense={hasOwnerElevation ? handleDeleteExpense : undefined}
+              onSaveModalAwalLaci={hasOwnerElevation ? handleSaveModalAwalLaci : undefined}
+              onLockOwner={hasOwnerElevation ? handleLockOwner : undefined}
             />
           )}
 
@@ -937,7 +1140,27 @@ export default function App() {
             ) : (
               <OwnerPinGate
                 expectedPin={settings.Owner_PIN}
-                sectionLabel="Kelola Menu & Promo"
+                sectionLabel="Kelola Menu, HPP, Harga Member & Promo"
+                onUnlock={(pin) => setOwnerPinOverride(pin)}
+              />
+            ))}
+
+          {activeTab === 'member' &&
+            (hasOwnerElevation ? (
+              <MembersManager
+                members={members}
+                isSyncing={isSyncing}
+                pendingMasterCount={pendingMasterCount}
+                onSyncAll={handleOwnerSyncUpdates}
+                onSaveMember={handleSaveMember}
+                onDeleteMember={handleDeleteMember}
+                onResetMemberPoints={handleResetMemberPoints}
+                onLockOwner={handleLockOwner}
+              />
+            ) : (
+              <OwnerPinGate
+                expectedPin={settings.Owner_PIN}
+                sectionLabel="Database Member Khusus Guru (Khusus Owner)"
                 onUnlock={(pin) => setOwnerPinOverride(pin)}
               />
             ))}
@@ -946,6 +1169,10 @@ export default function App() {
             (canReports ? (
               <ReportsView
                 transactions={transactions}
+                expenses={expenses}
+                menu={menu}
+                modalAwalLaci={settings.Modal_Awal_Laci || 0}
+                hasOwnerElevation={hasOwnerElevation}
                 isSyncing={isSyncing}
                 onRefresh={async () => {
                   await syncWithSheets().catch(() => {});
@@ -955,7 +1182,7 @@ export default function App() {
             ) : (
               <OwnerPinGate
                 expectedPin={settings.Owner_PIN}
-                sectionLabel="Rekap Laporan Penjualan"
+                sectionLabel="Rekap Laporan Penjualan & Margin"
                 onUnlock={(pin) => setOwnerPinOverride(pin)}
               />
             ))}

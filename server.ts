@@ -33,12 +33,40 @@ interface AccountProfile {
 
 type AccountsConfig = Record<AccountId, AccountProfile>;
 
+type MemberStatus = 'Aktif' | 'Nonaktif';
+type ExpenseFundSource = 'Kas Laci (Cash)' | 'Dana Owner / Transfer / QRIS';
+type ExpenseStatus = 'Aktif' | 'Dihapus';
+
 interface MenuItem {
   ID_Menu: string;
   Nama_Menu: string;
   Kategori: MenuCategory;
   Harga: number;
+  Harga_Jual?: number;
+  HPP?: number;
+  Harga_Member?: number;
   Status_Aktif: MenuStatus;
+}
+
+interface MemberItem {
+  ID_Member: string;
+  Nama_Guru: string;
+  Akumulasi_Cup: number;
+  Total_Reward_Diklaim: number;
+  Status: MemberStatus;
+}
+
+interface ExpenseRecord {
+  ID_Pengeluaran: string;
+  Tanggal_Waktu: string;
+  Tanggal?: string;
+  Pencatat_Shift: string;
+  Kategori: string;
+  Keterangan: string;
+  Nominal: number;
+  Sumber_Dana: ExpenseFundSource;
+  Status: ExpenseStatus;
+  syncPending?: boolean;
 }
 
 interface PromoItem {
@@ -68,6 +96,14 @@ interface TransactionRecord {
   Metode_Bayar: string;
   Uang_Bayar: number;
   Kembalian: number;
+  Tipe_Pelanggan?: 'Umum' | 'Member';
+  ID_Member?: string;
+  Nama_Member?: string;
+  Jumlah_Cup_Member?: number;
+  Akumulasi_Cup_Setelah?: number;
+  Total_Potongan_Member?: number;
+  Total_HPP?: number;
+  Catatan_Reward?: string;
   syncPending?: boolean;
 }
 
@@ -85,6 +121,7 @@ interface StoreSettings {
   Tampilkan_Pelanggan: boolean;
   Lebar_Kertas: '58mm' | '80mm';
   Auto_Print_Bluetooth: boolean;
+  Modal_Awal_Laci: number;
   accounts: AccountsConfig;
 }
 
@@ -93,6 +130,10 @@ interface PendingMasterSync {
   deletedMenuIds: string[];
   dirtyPromoIds: string[];
   deletedPromoIds: string[];
+  dirtyMemberIds: string[];
+  deletedMemberIds: string[];
+  dirtyExpenseIds: string[];
+  deletedExpenseIds: string[];
   settingsDirty: boolean;
   forceReplaceAll: boolean;
 }
@@ -104,6 +145,8 @@ interface ServerState {
   menu: MenuItem[];
   promo: PromoItem[];
   transaksi: TransactionRecord[];
+  members: MemberItem[];
+  pengeluaran: ExpenseRecord[];
   pengaturan: StoreSettings;
   lastSync: string;
   pendingMasterSync: PendingMasterSync;
@@ -115,6 +158,10 @@ function createEmptyPendingMasterSync(): PendingMasterSync {
     deletedMenuIds: [],
     dirtyPromoIds: [],
     deletedPromoIds: [],
+    dirtyMemberIds: [],
+    deletedMemberIds: [],
+    dirtyExpenseIds: [],
+    deletedExpenseIds: [],
     settingsDirty: false,
     forceReplaceAll: false,
   };
@@ -124,11 +171,17 @@ function normalizePendingMasterSync(raw: unknown): PendingMasterSync {
   const empty = createEmptyPendingMasterSync();
   if (!raw || typeof raw !== 'object') return empty;
   const r = raw as Partial<PendingMasterSync>;
+  const strList = (v: unknown) =>
+    Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : [];
   return {
-    dirtyMenuIds: Array.isArray(r.dirtyMenuIds) ? r.dirtyMenuIds.map((x) => String(x).trim()).filter(Boolean) : [],
-    deletedMenuIds: Array.isArray(r.deletedMenuIds) ? r.deletedMenuIds.map((x) => String(x).trim()).filter(Boolean) : [],
-    dirtyPromoIds: Array.isArray(r.dirtyPromoIds) ? r.dirtyPromoIds.map((x) => String(x).trim()).filter(Boolean) : [],
-    deletedPromoIds: Array.isArray(r.deletedPromoIds) ? r.deletedPromoIds.map((x) => String(x).trim()).filter(Boolean) : [],
+    dirtyMenuIds: strList(r.dirtyMenuIds),
+    deletedMenuIds: strList(r.deletedMenuIds),
+    dirtyPromoIds: strList(r.dirtyPromoIds),
+    deletedPromoIds: strList(r.deletedPromoIds),
+    dirtyMemberIds: strList(r.dirtyMemberIds),
+    deletedMemberIds: strList(r.deletedMemberIds),
+    dirtyExpenseIds: strList(r.dirtyExpenseIds),
+    deletedExpenseIds: strList(r.deletedExpenseIds),
     settingsDirty: Boolean(r.settingsDirty),
     forceReplaceAll: Boolean(r.forceReplaceAll),
   };
@@ -141,7 +194,11 @@ function hasPendingMasterSync(p: PendingMasterSync): boolean {
     p.dirtyMenuIds.length > 0 ||
     p.deletedMenuIds.length > 0 ||
     p.dirtyPromoIds.length > 0 ||
-    p.deletedPromoIds.length > 0
+    p.deletedPromoIds.length > 0 ||
+    p.dirtyMemberIds.length > 0 ||
+    p.deletedMemberIds.length > 0 ||
+    p.dirtyExpenseIds.length > 0 ||
+    p.deletedExpenseIds.length > 0
   );
 }
 
@@ -151,6 +208,10 @@ function countPendingMasterSync(p: PendingMasterSync): number {
     p.deletedMenuIds.length +
     p.dirtyPromoIds.length +
     p.deletedPromoIds.length +
+    p.dirtyMemberIds.length +
+    p.deletedMemberIds.length +
+    p.dirtyExpenseIds.length +
+    p.deletedExpenseIds.length +
     (p.settingsDirty ? 1 : 0) +
     (p.forceReplaceAll ? 1 : 0)
   );
@@ -202,14 +263,14 @@ const DEFAULT_ACCOUNTS: AccountsConfig = {
 };
 
 const DEFAULT_MENU: MenuItem[] = [
-  { ID_Menu: 'MNU-001', Nama_Menu: 'Kopi Tubruk', Kategori: 'Coffee', Harga: 10000, Status_Aktif: 'Aktif' },
-  { ID_Menu: 'MNU-002', Nama_Menu: 'Milk Coffee', Kategori: 'Coffee', Harga: 12000, Status_Aktif: 'Aktif' },
-  { ID_Menu: 'MNU-003', Nama_Menu: 'Brown Sugar Coffee B', Kategori: 'Coffee', Harga: 15000, Status_Aktif: 'Aktif' },
-  { ID_Menu: 'MNU-004', Nama_Menu: 'Huzelnut Coffee B', Kategori: 'Coffee', Harga: 20000, Status_Aktif: 'Aktif' },
-  { ID_Menu: 'MNU-005', Nama_Menu: 'Butterschot Coffee B', Kategori: 'Coffee', Harga: 22000, Status_Aktif: 'Aktif' },
-  { ID_Menu: 'MNU-006', Nama_Menu: 'Choklat Huzelnut Coffee B', Kategori: 'Coffee', Harga: 15000, Status_Aktif: 'Aktif' },
-  { ID_Menu: 'MNU-007', Nama_Menu: 'Choklat Coffee B', Kategori: 'Non-Coffee', Harga: 12000, Status_Aktif: 'Aktif' },
-  { ID_Menu: 'MNU-008', Nama_Menu: 'Matcha Coffee B', Kategori: 'Non-Coffee', Harga: 15000, Status_Aktif: 'Aktif' },
+  { ID_Menu: 'MNU-001', Nama_Menu: 'Kopi Tubruk', Kategori: 'Coffee', Harga: 10000, Harga_Jual: 10000, HPP: 0, Harga_Member: 0, Status_Aktif: 'Aktif' },
+  { ID_Menu: 'MNU-002', Nama_Menu: 'Milk Coffee', Kategori: 'Coffee', Harga: 12000, Harga_Jual: 12000, HPP: 0, Harga_Member: 0, Status_Aktif: 'Aktif' },
+  { ID_Menu: 'MNU-003', Nama_Menu: 'Brown Sugar Coffee B', Kategori: 'Coffee', Harga: 15000, Harga_Jual: 15000, HPP: 0, Harga_Member: 0, Status_Aktif: 'Aktif' },
+  { ID_Menu: 'MNU-004', Nama_Menu: 'Huzelnut Coffee B', Kategori: 'Coffee', Harga: 20000, Harga_Jual: 20000, HPP: 0, Harga_Member: 0, Status_Aktif: 'Aktif' },
+  { ID_Menu: 'MNU-005', Nama_Menu: 'Butterschot Coffee B', Kategori: 'Coffee', Harga: 22000, Harga_Jual: 22000, HPP: 0, Harga_Member: 0, Status_Aktif: 'Aktif' },
+  { ID_Menu: 'MNU-006', Nama_Menu: 'Choklat Huzelnut Coffee B', Kategori: 'Coffee', Harga: 15000, Harga_Jual: 15000, HPP: 0, Harga_Member: 0, Status_Aktif: 'Aktif' },
+  { ID_Menu: 'MNU-007', Nama_Menu: 'Choklat Coffee B', Kategori: 'Non-Coffee', Harga: 12000, Harga_Jual: 12000, HPP: 0, Harga_Member: 0, Status_Aktif: 'Aktif' },
+  { ID_Menu: 'MNU-008', Nama_Menu: 'Matcha Coffee B', Kategori: 'Non-Coffee', Harga: 15000, Harga_Jual: 15000, HPP: 0, Harga_Member: 0, Status_Aktif: 'Aktif' },
 ];
 
 const DEFAULT_SETTINGS: StoreSettings = {
@@ -226,6 +287,7 @@ const DEFAULT_SETTINGS: StoreSettings = {
   Tampilkan_Pelanggan: true,
   Lebar_Kertas: '58mm',
   Auto_Print_Bluetooth: false,
+  Modal_Awal_Laci: 0,
   accounts: DEFAULT_ACCOUNTS,
 };
 
@@ -330,6 +392,10 @@ function normalizeSettings(raw: Record<string, unknown>, base?: StoreSettings): 
     Tampilkan_Pelanggan: parseBooleanValue(raw.Tampilkan_Pelanggan, ref.Tampilkan_Pelanggan),
     Lebar_Kertas: raw.Lebar_Kertas === '80mm' ? '80mm' : ref.Lebar_Kertas === '80mm' && raw.Lebar_Kertas === undefined ? '80mm' : '58mm',
     Auto_Print_Bluetooth: parseBooleanValue(raw.Auto_Print_Bluetooth, ref.Auto_Print_Bluetooth),
+    Modal_Awal_Laci:
+      raw.Modal_Awal_Laci !== undefined
+        ? Math.max(0, Math.round(Number(raw.Modal_Awal_Laci) || 0))
+        : ref.Modal_Awal_Laci ?? 0,
     accounts,
   };
 }
@@ -349,6 +415,7 @@ function serializeSettingsForSheets(s: StoreSettings): Record<string, string> {
     Tampilkan_Pelanggan: String(s.Tampilkan_Pelanggan),
     Lebar_Kertas: s.Lebar_Kertas,
     Auto_Print_Bluetooth: String(s.Auto_Print_Bluetooth),
+    Modal_Awal_Laci: String(Math.max(0, Math.round(Number(s.Modal_Awal_Laci) || 0))),
     Akun_Config: JSON.stringify(s.accounts),
   };
 }
@@ -377,6 +444,8 @@ function loadInitialState(): ServerState {
         menu: Array.isArray(parsed.menu) ? parsed.menu : DEFAULT_MENU,
         promo: Array.isArray(parsed.promo) ? parsed.promo : [],
         transaksi: Array.isArray(parsed.transaksi) ? parsed.transaksi : [],
+        members: Array.isArray(parsed.members) ? parsed.members : [],
+        pengeluaran: Array.isArray(parsed.pengeluaran) ? parsed.pengeluaran : [],
         pengaturan: normalizeSettings(
           (parsed.pengaturan as unknown as Record<string, unknown>) || {},
           DEFAULT_SETTINGS
@@ -395,6 +464,8 @@ function loadInitialState(): ServerState {
     menu: [...DEFAULT_MENU],
     promo: [],
     transaksi: [],
+    members: [],
+    pengeluaran: [],
     pengaturan: normalizeSettings({}, DEFAULT_SETTINGS),
     lastSync: '',
     pendingMasterSync: createEmptyPendingMasterSync(),
@@ -426,6 +497,8 @@ export interface PublicServerState {
   menu: MenuItem[];
   promo: PromoItem[];
   transaksi: TransactionRecord[];
+  members: MemberItem[];
+  pengeluaran: ExpenseRecord[];
   pengaturan: StoreSettings;
   lastSync: string;
   pendingMasterSyncCount: number;
@@ -439,6 +512,8 @@ function getPublicState(): PublicServerState {
     menu: state.menu,
     promo: state.promo,
     transaksi: state.transaksi,
+    members: state.members,
+    pengeluaran: state.pengeluaran,
     pengaturan: state.pengaturan,
     lastSync: state.lastSync,
     pendingMasterSyncCount: countPendingMasterSync(state.pendingMasterSync),
@@ -504,6 +579,50 @@ function markPromoDeleted(id: string): void {
   );
   if (!state.pendingMasterSync.deletedPromoIds.includes(cleanId)) {
     state.pendingMasterSync.deletedPromoIds.push(cleanId);
+  }
+}
+
+function markMemberDirty(id: string): void {
+  const cleanId = id.trim();
+  if (!cleanId) return;
+  state.pendingMasterSync.deletedMemberIds = state.pendingMasterSync.deletedMemberIds.filter(
+    (x) => x !== cleanId
+  );
+  if (!state.pendingMasterSync.dirtyMemberIds.includes(cleanId)) {
+    state.pendingMasterSync.dirtyMemberIds.push(cleanId);
+  }
+}
+
+function markMemberDeleted(id: string): void {
+  const cleanId = id.trim();
+  if (!cleanId) return;
+  state.pendingMasterSync.dirtyMemberIds = state.pendingMasterSync.dirtyMemberIds.filter(
+    (x) => x !== cleanId
+  );
+  if (!state.pendingMasterSync.deletedMemberIds.includes(cleanId)) {
+    state.pendingMasterSync.deletedMemberIds.push(cleanId);
+  }
+}
+
+function markExpenseDirty(id: string): void {
+  const cleanId = id.trim();
+  if (!cleanId) return;
+  state.pendingMasterSync.deletedExpenseIds = state.pendingMasterSync.deletedExpenseIds.filter(
+    (x) => x !== cleanId
+  );
+  if (!state.pendingMasterSync.dirtyExpenseIds.includes(cleanId)) {
+    state.pendingMasterSync.dirtyExpenseIds.push(cleanId);
+  }
+}
+
+function markExpenseDeleted(id: string): void {
+  const cleanId = id.trim();
+  if (!cleanId) return;
+  state.pendingMasterSync.dirtyExpenseIds = state.pendingMasterSync.dirtyExpenseIds.filter(
+    (x) => x !== cleanId
+  );
+  if (!state.pendingMasterSync.deletedExpenseIds.includes(cleanId)) {
+    state.pendingMasterSync.deletedExpenseIds.push(cleanId);
   }
 }
 
@@ -627,6 +746,8 @@ async function gasGetAll(url: string): Promise<{
   promo: PromoItem[];
   transaksi: TransactionRecord[];
   pengaturan: Record<string, unknown>;
+  members?: MemberItem[];
+  pengeluaran?: ExpenseRecord[];
 }> {
   const validated = validateGasUrl(url);
   if (!validated) {
@@ -647,6 +768,8 @@ async function gasGetAll(url: string): Promise<{
       promo?: PromoItem[];
       transaksi?: TransactionRecord[];
       pengaturan?: Record<string, unknown>;
+      members?: MemberItem[];
+      pengeluaran?: ExpenseRecord[];
     };
   }>(res, 'Gagal membaca Google Sheets');
   if (json.status === 'error' || !json.data) {
@@ -657,6 +780,8 @@ async function gasGetAll(url: string): Promise<{
     promo: Array.isArray(json.data.promo) ? json.data.promo : [],
     transaksi: Array.isArray(json.data.transaksi) ? json.data.transaksi : [],
     pengaturan: json.data.pengaturan || {},
+    members: Array.isArray(json.data.members) ? json.data.members : undefined,
+    pengeluaran: Array.isArray(json.data.pengeluaran) ? json.data.pengeluaran : undefined,
   };
 }
 
@@ -687,12 +812,16 @@ function computeContentFingerprint(s: {
   menu: MenuItem[];
   promo: PromoItem[];
   transaksi: TransactionRecord[];
+  members: MemberItem[];
+  pengeluaran: ExpenseRecord[];
   pengaturan: StoreSettings;
 }): string {
   return JSON.stringify({
     menu: s.menu,
     promo: s.promo,
     transaksi: s.transaksi,
+    members: s.members,
+    pengeluaran: s.pengeluaran,
     pengaturan: s.pengaturan,
   });
 }
@@ -714,6 +843,8 @@ async function pushPendingMasterToSheets(targetUrl: string): Promise<boolean> {
         action: 'syncPushAll',
         menu: state.menu,
         promo: state.promo,
+        members: state.members,
+        pengeluaran: state.pengeluaran,
         settings: serializeSettingsForSheets(state.pengaturan),
         transactions: pendingTxs,
       });
@@ -723,6 +854,7 @@ async function pushPendingMasterToSheets(targetUrl: string): Promise<boolean> {
           syncedSet.has(t.No_Invoice) ? { ...t, syncPending: false } : t
         );
       }
+      state.pengeluaran = state.pengeluaran.map((e) => ({ ...e, syncPending: false }));
       state.pendingMasterSync = createEmptyPendingMasterSync();
       return true;
     } catch (err) {
@@ -748,6 +880,12 @@ async function pushPendingMasterToSheets(targetUrl: string): Promise<boolean> {
         }
         for (const lp of state.promo) {
           markPromoDirty(lp.ID_Promo);
+        }
+        for (const lm of state.members) {
+          markMemberDirty(lm.ID_Member);
+        }
+        for (const le of state.pengeluaran) {
+          markExpenseDirty(le.ID_Pengeluaran);
         }
         state.pendingMasterSync.settingsDirty = true;
       } catch {
@@ -814,6 +952,69 @@ async function pushPendingMasterToSheets(targetUrl: string): Promise<boolean> {
     }
   }
 
+  for (const id of [...state.pendingMasterSync.deletedMemberIds]) {
+    try {
+      await gasPost(targetUrl, { action: 'deleteMember', id });
+      state.pendingMasterSync.deletedMemberIds = state.pendingMasterSync.deletedMemberIds.filter(
+        (x) => x !== id
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  for (const id of [...state.pendingMasterSync.dirtyMemberIds]) {
+    const item = state.members.find((m) => m.ID_Member.trim() === id);
+    if (!item) {
+      state.pendingMasterSync.dirtyMemberIds = state.pendingMasterSync.dirtyMemberIds.filter(
+        (x) => x !== id
+      );
+      continue;
+    }
+    try {
+      await gasPost(targetUrl, { action: 'saveMember', item });
+      state.pendingMasterSync.dirtyMemberIds = state.pendingMasterSync.dirtyMemberIds.filter(
+        (x) => x !== id
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  for (const id of [...state.pendingMasterSync.deletedExpenseIds]) {
+    try {
+      await gasPost(targetUrl, { action: 'deleteExpense', id });
+      state.pendingMasterSync.deletedExpenseIds = state.pendingMasterSync.deletedExpenseIds.filter(
+        (x) => x !== id
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  for (const id of [...state.pendingMasterSync.dirtyExpenseIds]) {
+    const expense = state.pengeluaran.find((e) => e.ID_Pengeluaran.trim() === id);
+    if (!expense) {
+      state.pendingMasterSync.dirtyExpenseIds = state.pendingMasterSync.dirtyExpenseIds.filter(
+        (x) => x !== id
+      );
+      continue;
+    }
+    try {
+      const cleanExp = { ...expense };
+      delete cleanExp.syncPending;
+      await gasPost(targetUrl, { action: 'saveExpense', expense: cleanExp });
+      state.pendingMasterSync.dirtyExpenseIds = state.pendingMasterSync.dirtyExpenseIds.filter(
+        (x) => x !== id
+      );
+      state.pengeluaran = state.pengeluaran.map((e) =>
+        e.ID_Pengeluaran.trim() === id ? { ...e, syncPending: false } : e
+      );
+    } catch {
+      return false;
+    }
+  }
+
   if (state.pendingMasterSync.settingsDirty) {
     try {
       await gasPost(targetUrl, {
@@ -866,6 +1067,26 @@ async function syncWithGoogleSheets(options?: {
       );
     }
 
+    const pendingExps = state.pengeluaran.filter((e) => e.syncPending);
+    const syncedExpenseIds = new Set<string>();
+    for (const exp of pendingExps) {
+      try {
+        const cleanExp = { ...exp };
+        delete cleanExp.syncPending;
+        await gasPost(targetUrl, { action: 'addExpense', expense: cleanExp });
+        syncedExpenseIds.add(exp.ID_Pengeluaran);
+        syncedPendingCount += 1;
+      } catch {
+        break;
+      }
+    }
+
+    if (syncedExpenseIds.size > 0) {
+      state.pengeluaran = state.pengeluaran.map((e) =>
+        syncedExpenseIds.has(e.ID_Pengeluaran) ? { ...e, syncPending: false } : e
+      );
+    }
+
     let masterPushed = false;
     if (options?.forcePullFromSheets) {
       state.pendingMasterSync = createEmptyPendingMasterSync();
@@ -877,7 +1098,7 @@ async function syncWithGoogleSheets(options?: {
         const urlChanged = state.gasUrl !== targetUrl;
         state.gasUrl = targetUrl;
         state.initialized = true;
-        if (urlChanged || syncedInvoices.size > 0) {
+        if (urlChanged || syncedInvoices.size > 0 || syncedExpenseIds.size > 0) {
           bumpVersionAndBroadcast();
         } else {
           persistState();
@@ -890,17 +1111,58 @@ async function syncWithGoogleSheets(options?: {
     lastSheetsPullAt = Date.now();
     const nextSettings = normalizeSettings(remote.pengaturan || {}, state.pengaturan);
 
-    const stillPending = state.transaksi.filter((t) => t.syncPending);
+    // Preserve local HPP/Harga_Member if remote comes from older Code.gs without those columns
+    const localMenuMap = new Map(state.menu.map((m) => [m.ID_Menu.trim(), m]));
+    const mergedMenu = remote.menu.map((rm) => {
+      const id = String(rm.ID_Menu || '').trim();
+      const localMatch = localMenuMap.get(id);
+      const rawRec = rm as unknown as Record<string, unknown>;
+      const hasHppCol = rawRec.HPP !== undefined;
+      const hasMemberCol = rawRec.Harga_Member !== undefined;
+      const price = Math.max(0, Math.round(Number(rm.Harga_Jual ?? rm.Harga ?? 0)));
+      return {
+        ...rm,
+        ID_Menu: id,
+        Harga: price,
+        Harga_Jual: price,
+        HPP: hasHppCol ? Math.max(0, Math.round(Number(rm.HPP || 0))) : (localMatch?.HPP ?? 0),
+        Harga_Member: hasMemberCol
+          ? Math.max(0, Math.round(Number(rm.Harga_Member || 0)))
+          : (localMatch?.Harga_Member ?? 0),
+      };
+    });
+
+    const stillPendingTx = state.transaksi.filter((t) => t.syncPending);
     const mergedTx = [
-      ...stillPending,
+      ...stillPendingTx,
       ...remote.transaksi.map((t) => ({ ...t, syncPending: false })),
     ].filter((t, idx, arr) => arr.findIndex((x) => x.No_Invoice === t.No_Invoice) === idx);
 
+    const mergedMembers = Array.isArray(remote.members)
+      ? remote.members.map((m) => normalizeMemberItem(m))
+      : state.members;
+
+    const stillPendingExp = state.pengeluaran.filter((e) => e.syncPending);
+    const mergedExpenses = Array.isArray(remote.pengeluaran)
+      ? [
+          ...stillPendingExp,
+          ...remote.pengeluaran.map((e) => ({
+            ...e,
+            Tanggal: e.Tanggal || String(e.Tanggal_Waktu || '').slice(0, 10),
+            syncPending: false,
+          })),
+        ].filter(
+          (e, idx, arr) => arr.findIndex((x) => x.ID_Pengeluaran === e.ID_Pengeluaran) === idx
+        )
+      : state.pengeluaran;
+
     const prevFingerprint = computeContentFingerprint(state);
     const nextFingerprint = computeContentFingerprint({
-      menu: remote.menu,
+      menu: mergedMenu,
       promo: remote.promo,
       transaksi: mergedTx,
+      members: mergedMembers,
+      pengeluaran: mergedExpenses,
       pengaturan: nextSettings,
     });
 
@@ -912,9 +1174,11 @@ async function syncWithGoogleSheets(options?: {
 
     state.gasUrl = targetUrl;
     state.initialized = true;
-    state.menu = remote.menu;
+    state.menu = mergedMenu;
     state.promo = remote.promo;
     state.transaksi = mergedTx;
+    state.members = mergedMembers;
+    state.pengeluaran = mergedExpenses;
     state.pengaturan = nextSettings;
     state.lastSync = new Date().toISOString();
 
@@ -930,21 +1194,44 @@ async function syncWithGoogleSheets(options?: {
   }
 }
 
+function getWIBNowString(): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(new Date());
+  const map: Record<string, string> = {};
+  for (const p of parts) {
+    map[p.type] = p.value;
+  }
+  const h = String(Number(map.hour === '24' ? '00' : map.hour)).padStart(2, '0');
+  return `${map.year}-${map.month}-${map.day} ${h}:${map.minute}`;
+}
+
 function normalizeMenuItem(raw: Partial<MenuItem>): MenuItem {
   const category: MenuCategory =
     raw.Kategori === 'Non-Coffee' || raw.Kategori === 'Snack' ? raw.Kategori : 'Coffee';
   const status: MenuStatus = raw.Status_Aktif === 'Habis' ? 'Habis' : 'Aktif';
   const id = String(raw.ID_Menu || '').trim() || `MNU-${Date.now().toString(36).toUpperCase()}`;
   const name = String(raw.Nama_Menu || '').trim();
-  const price = Math.max(0, Math.round(Number(raw.Harga || 0)));
+  const price = Math.max(0, Math.round(Number(raw.Harga_Jual ?? raw.Harga ?? 0)));
+  const hpp = Math.max(0, Math.round(Number(raw.HPP || 0)));
+  const hargaMember = Math.max(0, Math.round(Number(raw.Harga_Member || 0)));
   if (!name || price <= 0) {
-    throw new Error('Nama menu dan harga (> 0) wajib diisi.');
+    throw new Error('Nama menu dan harga jual (> 0) wajib diisi.');
   }
   return {
     ID_Menu: id,
     Nama_Menu: name,
     Kategori: category,
     Harga: price,
+    Harga_Jual: price,
+    HPP: hpp,
+    Harga_Member: hargaMember,
     Status_Aktif: status,
   };
 }
@@ -974,11 +1261,64 @@ function normalizePromoItem(raw: Partial<PromoItem>): PromoItem {
   };
 }
 
+function normalizeMemberItem(raw: Partial<MemberItem>): MemberItem {
+  const id = String(raw.ID_Member || '').trim() || `MBR-${Date.now().toString(36).toUpperCase()}`;
+  const nama = String(raw.Nama_Guru || '').trim();
+  if (!nama) {
+    throw new Error('Nama Guru wajib diisi.');
+  }
+  const cups = Math.max(0, Math.round(Number(raw.Akumulasi_Cup || 0)));
+  const rewards = Math.max(0, Math.round(Number(raw.Total_Reward_Diklaim || 0)));
+  const status: MemberStatus = raw.Status === 'Nonaktif' ? 'Nonaktif' : 'Aktif';
+  return {
+    ID_Member: id,
+    Nama_Guru: nama,
+    Akumulasi_Cup: cups,
+    Total_Reward_Diklaim: rewards,
+    Status: status,
+  };
+}
+
+function normalizeExpenseRecord(raw: Partial<ExpenseRecord>, defaultRecorder?: string): ExpenseRecord {
+  const id =
+    String(raw.ID_Pengeluaran || '').trim() || `EXP-${Date.now().toString(36).toUpperCase()}`;
+  const dt = String(raw.Tanggal_Waktu || '').trim() || getWIBNowString();
+  const kategori = String(raw.Kategori || '').trim();
+  const keterangan = String(raw.Keterangan || '').trim();
+  const nominal = Math.max(0, Math.round(Number(raw.Nominal || 0)));
+  const sumberRaw = String(raw.Sumber_Dana || '').trim();
+  if (!kategori) {
+    throw new Error('Kategori pengeluaran wajib diisi.');
+  }
+  if (!keterangan) {
+    throw new Error('Keterangan / detail barang wajib diisi.');
+  }
+  if (nominal <= 0) {
+    throw new Error('Nominal uang keluar harus lebih dari Rp 0.');
+  }
+  if (sumberRaw !== 'Kas Laci (Cash)' && sumberRaw !== 'Dana Owner / Transfer / QRIS') {
+    throw new Error('Sumber Dana wajib dipilih (Kas Laci (Cash) atau Dana Owner / Transfer / QRIS).');
+  }
+  return {
+    ID_Pengeluaran: id,
+    Tanggal_Waktu: dt,
+    Tanggal: dt.slice(0, 10),
+    Pencatat_Shift: String(raw.Pencatat_Shift || defaultRecorder || 'Kasir').trim(),
+    Kategori: kategori,
+    Keterangan: keterangan,
+    Nominal: nominal,
+    Sumber_Dana: sumberRaw,
+    Status: raw.Status === 'Dihapus' ? 'Dihapus' : 'Aktif',
+    syncPending: Boolean(raw.syncPending),
+  };
+}
+
 function normalizeTransaction(raw: Partial<TransactionRecord>): TransactionRecord {
   const invoice = String(raw.No_Invoice || '').trim();
   if (!invoice) {
     throw new Error('Nomor invoice transaksi wajib ada.');
   }
+  const tipePelanggan = raw.Tipe_Pelanggan === 'Member' ? 'Member' : 'Umum';
   return {
     No_Invoice: invoice,
     Tanggal: String(raw.Tanggal || ''),
@@ -996,6 +1336,17 @@ function normalizeTransaction(raw: Partial<TransactionRecord>): TransactionRecor
     Metode_Bayar: String(raw.Metode_Bayar || 'Tunai'),
     Uang_Bayar: Number(raw.Uang_Bayar || 0),
     Kembalian: Number(raw.Kembalian || 0),
+    Tipe_Pelanggan: tipePelanggan,
+    ID_Member: raw.ID_Member ? String(raw.ID_Member).trim() : undefined,
+    Nama_Member: tipePelanggan === 'Member' ? String(raw.Nama_Member || '-') : '-',
+    Jumlah_Cup_Member: Math.max(0, Math.round(Number(raw.Jumlah_Cup_Member || 0))),
+    Akumulasi_Cup_Setelah:
+      raw.Akumulasi_Cup_Setelah !== undefined
+        ? Math.max(0, Math.round(Number(raw.Akumulasi_Cup_Setelah || 0)))
+        : undefined,
+    Total_Potongan_Member: Math.max(0, Math.round(Number(raw.Total_Potongan_Member || 0))),
+    Total_HPP: Math.max(0, Math.round(Number(raw.Total_HPP || 0))),
+    Catatan_Reward: String(raw.Catatan_Reward || ''),
     syncPending: Boolean(raw.syncPending),
   };
 }
@@ -1202,7 +1553,37 @@ async function startServer(): Promise<void> {
       const tx = normalizeTransaction(body?.transaction || {});
 
       const exists = state.transaksi.some((t) => t.No_Invoice === tx.No_Invoice);
+      let updatedMember: MemberItem | null = null;
+
       if (!exists) {
+        // Atomically update isolated member cup accumulation on new transaction
+        if (tx.Tipe_Pelanggan === 'Member') {
+          const targetIdx = state.members.findIndex(
+            (m) =>
+              (tx.ID_Member && m.ID_Member.trim() === tx.ID_Member.trim()) ||
+              (tx.Nama_Member &&
+                tx.Nama_Member !== '-' &&
+                m.Nama_Guru.trim().toLowerCase() === tx.Nama_Member.trim().toLowerCase())
+          );
+          if (targetIdx >= 0) {
+            const current = state.members[targetIdx];
+            const paidCups = Math.max(0, Math.round(Number(tx.Jumlah_Cup_Member || 0)));
+            const claimed = Boolean(tx.Catatan_Reward && tx.Catatan_Reward.trim() !== '');
+            const nextCups = Math.max(0, current.Akumulasi_Cup + paidCups - (claimed ? 10 : 0));
+            const nextRewards = current.Total_Reward_Diklaim + (claimed ? 1 : 0);
+            updatedMember = {
+              ...current,
+              Akumulasi_Cup: nextCups,
+              Total_Reward_Diklaim: nextRewards,
+            };
+            tx.ID_Member = current.ID_Member;
+            tx.Nama_Member = current.Nama_Guru;
+            tx.Akumulasi_Cup_Setelah = nextCups;
+            state.members = state.members.map((m, i) => (i === targetIdx ? updatedMember! : m));
+            markMemberDirty(current.ID_Member);
+          }
+        }
+
         state.transaksi = [{ ...tx, syncPending: Boolean(state.gasUrl) }, ...state.transaksi];
         lastMutationAt = Date.now();
         bumpVersionAndBroadcast();
@@ -1218,6 +1599,12 @@ async function startServer(): Promise<void> {
           state.transaksi = state.transaksi.map((t) =>
             t.No_Invoice === tx.No_Invoice ? { ...t, syncPending: false } : t
           );
+          if (updatedMember) {
+            await gasPost(state.gasUrl, { action: 'saveMember', item: updatedMember });
+            state.pendingMasterSync.dirtyMemberIds = state.pendingMasterSync.dirtyMemberIds.filter(
+              (x) => x !== updatedMember!.ID_Member.trim()
+            );
+          }
           state.lastSync = new Date().toISOString();
           synced = true;
           bumpVersionAndBroadcast();
@@ -1231,12 +1618,86 @@ async function startServer(): Promise<void> {
       res.json({
         status: 'ok',
         synced,
+        transaction: tx,
         data: getPublicState(),
       });
     } catch (err) {
       res.status(400).json({
         status: 'error',
         message: err instanceof Error ? err.message : 'Transaksi tidak valid.',
+      });
+    }
+  });
+
+  // Add-only Expense endpoint (Kasir or Owner can record new expense, never edit/delete)
+  app.post('/api/pos/expense', async (req: Request, res: Response) => {
+    const authCheck = authorizeAction(req);
+    if (!authCheck.ok) {
+      res.status(401).json({ status: 'error', message: authCheck.message });
+      return;
+    }
+
+    try {
+      const body = req.body as { expense?: Partial<ExpenseRecord> };
+      const rawExp = body?.expense || {};
+      const defaultRecorder = authCheck.isOwner ? 'Owner' : 'Kasir';
+      const exp = normalizeExpenseRecord(
+        {
+          ...rawExp,
+          Status: 'Aktif',
+        },
+        defaultRecorder
+      );
+
+      if (state.pengeluaran.some((e) => e.ID_Pengeluaran === exp.ID_Pengeluaran)) {
+        res.status(409).json({
+          status: 'error',
+          message: 'Kasir hanya dapat menambah uang keluar baru (tidak dapat mengubah data lama).',
+        });
+        return;
+      }
+
+      const stored: ExpenseRecord = {
+        ...exp,
+        syncPending: Boolean(state.gasUrl),
+      };
+      state.pengeluaran = [stored, ...state.pengeluaran];
+      lastMutationAt = Date.now();
+      bumpVersionAndBroadcast();
+
+      let synced = false;
+      let syncError = '';
+      if (state.gasUrl) {
+        activeMutationCount += 1;
+        try {
+          const cleanExp = { ...stored };
+          delete cleanExp.syncPending;
+          await gasPost(state.gasUrl, { action: 'addExpense', expense: cleanExp });
+          state.pengeluaran = state.pengeluaran.map((e) =>
+            e.ID_Pengeluaran === exp.ID_Pengeluaran ? { ...e, syncPending: false } : e
+          );
+          state.lastSync = new Date().toISOString();
+          synced = true;
+          bumpVersionAndBroadcast();
+        } catch (err) {
+          synced = false;
+          syncError = err instanceof Error ? err.message : 'Gagal mengirim uang keluar ke Google Sheets.';
+        } finally {
+          activeMutationCount = Math.max(0, activeMutationCount - 1);
+        }
+      }
+
+      res.json({
+        status: 'ok',
+        synced,
+        syncError: syncError || undefined,
+        expense: stored,
+        data: getPublicState(),
+      });
+    } catch (err) {
+      res.status(400).json({
+        status: 'error',
+        message: err instanceof Error ? err.message : 'Catatan uang keluar tidak valid.',
       });
     }
   });
@@ -1260,12 +1721,19 @@ async function startServer(): Promise<void> {
       action === 'testAndSync' ||
       action === 'forcePullFromSheets';
 
-    const isAccountsAction = action === 'saveAccounts' || action === 'hydrateState';
+    const isOwnerOnlyAction =
+      action === 'saveAccounts' ||
+      action === 'hydrateState' ||
+      action === 'saveMember' ||
+      action === 'deleteMember' ||
+      action === 'resetMemberPoints' ||
+      action === 'saveExpense' ||
+      action === 'deleteExpense';
 
     const authCheck = authorizeAction(
       req,
       isMenuPromoAction ? 'kelolaMenuPromo' : isSettingsAction ? 'aksesPengaturan' : undefined,
-      isAccountsAction
+      isOwnerOnlyAction
     );
 
     if (!authCheck.ok) {
@@ -1521,6 +1989,179 @@ async function startServer(): Promise<void> {
         return;
       }
 
+      if (action === 'saveMember') {
+        const item = normalizeMemberItem((body.item as Partial<MemberItem>) || {});
+        const duplicate = state.members.find(
+          (m) =>
+            m.ID_Member !== item.ID_Member &&
+            m.Nama_Guru.trim().toLowerCase() === item.Nama_Guru.trim().toLowerCase()
+        );
+        if (duplicate) {
+          throw new Error(`Nama guru "${item.Nama_Guru}" sudah terdaftar.`);
+        }
+        const idx = state.members.findIndex((m) => m.ID_Member === item.ID_Member);
+        if (idx >= 0) {
+          state.members = state.members.map((m, i) => (i === idx ? item : m));
+        } else {
+          state.members = [...state.members, item];
+        }
+        markMemberDirty(item.ID_Member);
+        bumpVersionAndBroadcast();
+
+        let synced = false;
+        let syncError = '';
+        if (state.gasUrl) {
+          try {
+            await gasPost(state.gasUrl, { action: 'saveMember', item });
+            state.pendingMasterSync.dirtyMemberIds = state.pendingMasterSync.dirtyMemberIds.filter(
+              (x) => x !== item.ID_Member.trim()
+            );
+            state.lastSync = new Date().toISOString();
+            synced = true;
+            bumpVersionAndBroadcast();
+          } catch (err) {
+            synced = false;
+            syncError = err instanceof Error ? err.message : 'Gagal menyimpan member ke Google Sheets.';
+          }
+        }
+        res.json({ status: 'ok', synced, syncError: syncError || undefined, item, data: getPublicState() });
+        return;
+      }
+
+      if (action === 'deleteMember') {
+        const id = String(body.id || '').trim();
+        state.members = state.members.filter((m) => m.ID_Member.trim() !== id);
+        markMemberDeleted(id);
+        bumpVersionAndBroadcast();
+
+        let synced = false;
+        let syncError = '';
+        if (state.gasUrl) {
+          try {
+            await gasPost(state.gasUrl, { action: 'deleteMember', id });
+            state.pendingMasterSync.deletedMemberIds = state.pendingMasterSync.deletedMemberIds.filter(
+              (x) => x !== id
+            );
+            state.lastSync = new Date().toISOString();
+            synced = true;
+            bumpVersionAndBroadcast();
+          } catch (err) {
+            synced = false;
+            syncError = err instanceof Error ? err.message : 'Gagal menghapus member di Google Sheets.';
+          }
+        }
+        res.json({ status: 'ok', synced, syncError: syncError || undefined, data: getPublicState() });
+        return;
+      }
+
+      if (action === 'resetMemberPoints') {
+        const id = String(body.id || '').trim();
+        const existing = state.members.find((m) => m.ID_Member.trim() === id);
+        if (!existing) {
+          throw new Error('Data member guru tidak ditemukan.');
+        }
+        const nextCups =
+          body.akumulasiCup !== undefined
+            ? Math.max(0, Math.round(Number(body.akumulasiCup) || 0))
+            : 0;
+        const nextRewards =
+          body.totalReward !== undefined
+            ? Math.max(0, Math.round(Number(body.totalReward) || 0))
+            : existing.Total_Reward_Diklaim;
+        const updated: MemberItem = {
+          ...existing,
+          Akumulasi_Cup: nextCups,
+          Total_Reward_Diklaim: nextRewards,
+        };
+        state.members = state.members.map((m) => (m.ID_Member.trim() === id ? updated : m));
+        markMemberDirty(id);
+        bumpVersionAndBroadcast();
+
+        let synced = false;
+        let syncError = '';
+        if (state.gasUrl) {
+          try {
+            await gasPost(state.gasUrl, { action: 'saveMember', item: updated });
+            state.pendingMasterSync.dirtyMemberIds = state.pendingMasterSync.dirtyMemberIds.filter(
+              (x) => x !== id
+            );
+            state.lastSync = new Date().toISOString();
+            synced = true;
+            bumpVersionAndBroadcast();
+          } catch (err) {
+            synced = false;
+            syncError = err instanceof Error ? err.message : 'Gagal mengupdate poin member ke Google Sheets.';
+          }
+        }
+        res.json({ status: 'ok', synced, syncError: syncError || undefined, item: updated, data: getPublicState() });
+        return;
+      }
+
+      if (action === 'saveExpense') {
+        const expense = normalizeExpenseRecord(
+          (body.expense as Partial<ExpenseRecord>) || {},
+          'Owner'
+        );
+        const idx = state.pengeluaran.findIndex(
+          (e) => e.ID_Pengeluaran === expense.ID_Pengeluaran
+        );
+        const stored: ExpenseRecord = { ...expense, syncPending: false };
+        if (idx >= 0) {
+          state.pengeluaran = state.pengeluaran.map((e, i) => (i === idx ? stored : e));
+        } else {
+          state.pengeluaran = [stored, ...state.pengeluaran];
+        }
+        markExpenseDirty(stored.ID_Pengeluaran);
+        bumpVersionAndBroadcast();
+
+        let synced = false;
+        let syncError = '';
+        if (state.gasUrl) {
+          try {
+            const cleanExp = { ...stored };
+            delete cleanExp.syncPending;
+            await gasPost(state.gasUrl, { action: 'saveExpense', expense: cleanExp });
+            state.pendingMasterSync.dirtyExpenseIds = state.pendingMasterSync.dirtyExpenseIds.filter(
+              (x) => x !== stored.ID_Pengeluaran.trim()
+            );
+            state.lastSync = new Date().toISOString();
+            synced = true;
+            bumpVersionAndBroadcast();
+          } catch (err) {
+            synced = false;
+            syncError = err instanceof Error ? err.message : 'Gagal menyimpan pengeluaran ke Google Sheets.';
+          }
+        }
+        res.json({ status: 'ok', synced, syncError: syncError || undefined, expense: stored, data: getPublicState() });
+        return;
+      }
+
+      if (action === 'deleteExpense') {
+        const id = String(body.id || '').trim();
+        state.pengeluaran = state.pengeluaran.filter((e) => e.ID_Pengeluaran.trim() !== id);
+        markExpenseDeleted(id);
+        bumpVersionAndBroadcast();
+
+        let synced = false;
+        let syncError = '';
+        if (state.gasUrl) {
+          try {
+            await gasPost(state.gasUrl, { action: 'deleteExpense', id });
+            state.pendingMasterSync.deletedExpenseIds = state.pendingMasterSync.deletedExpenseIds.filter(
+              (x) => x !== id
+            );
+            state.lastSync = new Date().toISOString();
+            synced = true;
+            bumpVersionAndBroadcast();
+          } catch (err) {
+            synced = false;
+            syncError = err instanceof Error ? err.message : 'Gagal menghapus pengeluaran di Google Sheets.';
+          }
+        }
+        res.json({ status: 'ok', synced, syncError: syncError || undefined, data: getPublicState() });
+        return;
+      }
+
       if (action === 'hydrateState') {
         if (state.initialized && !body.forceHydrate) {
           res.json({ status: 'ok', hydrated: false, data: getPublicState() });
@@ -1531,6 +2172,8 @@ async function startServer(): Promise<void> {
           menu?: Partial<MenuItem>[];
           promo?: Partial<PromoItem>[];
           transaksi?: Partial<TransactionRecord>[];
+          members?: Partial<MemberItem>[];
+          pengeluaran?: Partial<ExpenseRecord>[];
           pengaturan?: Record<string, unknown>;
           hasPendingLocalEdits?: boolean;
         };
@@ -1539,6 +2182,24 @@ async function startServer(): Promise<void> {
         }
         if (Array.isArray(snap.promo)) {
           state.promo = snap.promo.map((p) => normalizePromoItem(p));
+        }
+        if (Array.isArray(snap.members)) {
+          state.members = snap.members.map((m) => normalizeMemberItem(m));
+        }
+        if (Array.isArray(snap.pengeluaran)) {
+          const existingExpIds = new Set(state.pengeluaran.map((e) => e.ID_Pengeluaran));
+          const mergedExp = [...state.pengeluaran];
+          for (const rawExp of snap.pengeluaran) {
+            try {
+              const norm = normalizeExpenseRecord(rawExp);
+              if (!existingExpIds.has(norm.ID_Pengeluaran)) {
+                mergedExp.push(norm);
+              }
+            } catch {
+              // Skip invalid
+            }
+          }
+          state.pengeluaran = mergedExp;
         }
         if (Array.isArray(snap.transaksi)) {
           const existingInvoices = new Set(state.transaksi.map((t) => t.No_Invoice));

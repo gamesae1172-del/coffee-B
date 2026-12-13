@@ -390,6 +390,16 @@ export async function printReceiptViaBluetooth(
       if (tx.Meja_Area && tx.Meja_Area !== '-') {
         b.textLine(padTwoCol('Atas Nama', tx.Meja_Area, width));
       }
+      if (tx.Tipe_Pelanggan === 'Member' && tx.Nama_Member && tx.Nama_Member !== '-') {
+        const cup = tx.Akumulasi_Cup_Setelah ?? 0;
+        const rewardTag = tx.Catatan_Reward ? ' (Free Cup Diklaim)' : '';
+        for (const ml of wrapTextLines(
+          `Member: ${tx.Nama_Member} | Cup: ${cup}/10${rewardTag}`,
+          width
+        )) {
+          b.textLine(ml);
+        }
+      }
     }
 
     b.textLine(sep);
@@ -399,8 +409,8 @@ export async function printReceiptViaBluetooth(
         b.bold(true).textLine(sanitizeAscii(item.nama)).bold(false);
         b.textLine(
           padTwoCol(
-            `${item.qty} x ${formatRupiah(item.harga)}`,
-            formatRupiah(item.subtotal),
+            `${item.qty} x ${item.isRewardFree || item.harga === 0 ? 'GRATIS' : formatRupiah(item.harga)}`,
+            item.isRewardFree || item.subtotal === 0 ? 'Rp 0' : formatRupiah(item.subtotal),
             width
           )
         );

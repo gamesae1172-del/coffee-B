@@ -5,8 +5,37 @@ export interface MenuItem {
   ID_Menu: string;
   Nama_Menu: string;
   Kategori: MenuCategory;
-  Harga: number;
+  Harga: number; // Harga Jual (Normal)
+  Harga_Jual?: number; // Alias sinkronisasi sheet Menu
+  HPP?: number;
+  Harga_Member?: number;
   Status_Aktif: MenuStatus;
+}
+
+export type MemberStatus = 'Aktif' | 'Nonaktif';
+
+export interface MemberItem {
+  ID_Member: string;
+  Nama_Guru: string;
+  Akumulasi_Cup: number;
+  Total_Reward_Diklaim: number;
+  Status: MemberStatus;
+}
+
+export type ExpenseFundSource = 'Kas Laci (Cash)' | 'Dana Owner / Transfer / QRIS';
+export type ExpenseStatus = 'Aktif' | 'Dihapus';
+
+export interface ExpenseRecord {
+  ID_Pengeluaran: string;
+  Tanggal_Waktu: string; // YYYY-MM-DD HH:mm
+  Tanggal?: string; // YYYY-MM-DD untuk filter cepat
+  Pencatat_Shift: string; // "Kasir - Shift 1/2 (...)" atau "Owner"
+  Kategori: string;
+  Keterangan: string;
+  Nominal: number;
+  Sumber_Dana: ExpenseFundSource;
+  Status: ExpenseStatus;
+  syncPending?: boolean;
 }
 
 export type DiscountType = 'Nominal' | 'Persentase';
@@ -26,6 +55,7 @@ export type ShiftName = 'Shift 1 (08.00 - 15.00)' | 'Shift 2 (15.00 - 22.00)';
 export type OrderType = 'Dine-In' | 'Take Away';
 export type PaymentMethod = 'Tunai' | 'QRIS' | 'Transfer';
 export type AccountId = 'owner' | 'kasir1' | 'kasir2';
+export type RewardFlavor = 'Lecykult' | 'Mango Kult';
 
 export interface CashierPermissions {
   kelolaMenuPromo: boolean;
@@ -57,12 +87,18 @@ export interface CartItem {
   menu: MenuItem;
   qty: number;
   note: string;
+  isRewardFree?: boolean;
+  rewardFlavor?: RewardFlavor;
 }
 
 export interface ReceiptItemSnapshot {
   nama: string;
   qty: number;
   harga: number;
+  hargaNormal?: number;
+  hpp?: number;
+  potonganMember?: number;
+  isRewardFree?: boolean;
   note?: string;
   subtotal: number;
 }
@@ -84,6 +120,14 @@ export interface TransactionRecord {
   Metode_Bayar: PaymentMethod;
   Uang_Bayar: number;
   Kembalian: number;
+  Tipe_Pelanggan?: 'Umum' | 'Member';
+  ID_Member?: string;
+  Nama_Member?: string;
+  Jumlah_Cup_Member?: number;
+  Akumulasi_Cup_Setelah?: number;
+  Total_Potongan_Member?: number;
+  Total_HPP?: number;
+  Catatan_Reward?: string;
   itemsSnapshot?: ReceiptItemSnapshot[];
   promoDiscountAmount?: number;
   manualDiscountAmount?: number;
@@ -104,6 +148,7 @@ export interface StoreSettings {
   Tampilkan_Pelanggan: boolean;
   Lebar_Kertas: '58mm' | '80mm';
   Auto_Print_Bluetooth: boolean;
+  Modal_Awal_Laci: number;
   accounts: AccountsConfig;
 }
 
@@ -115,8 +160,10 @@ export interface CashierSession {
 
 export type AppTab =
   | 'pos'
+  | 'uang-keluar'
   | 'printer'
   | 'menu-promo'
+  | 'member'
   | 'laporan'
   | 'pengaturan'
   | 'hak-akses';
@@ -172,14 +219,14 @@ export const DEFAULT_ACCOUNTS_CONFIG: AccountsConfig = {
 };
 
 export const DEFAULT_MENU_DATA: MenuItem[] = [
-  { ID_Menu: 'MNU-001', Nama_Menu: 'Kopi Tubruk', Kategori: 'Coffee', Harga: 10000, Status_Aktif: 'Aktif' },
-  { ID_Menu: 'MNU-002', Nama_Menu: 'Milk Coffee', Kategori: 'Coffee', Harga: 12000, Status_Aktif: 'Aktif' },
-  { ID_Menu: 'MNU-003', Nama_Menu: 'Brown Sugar Coffee B', Kategori: 'Coffee', Harga: 15000, Status_Aktif: 'Aktif' },
-  { ID_Menu: 'MNU-004', Nama_Menu: 'Huzelnut Coffee B', Kategori: 'Coffee', Harga: 20000, Status_Aktif: 'Aktif' },
-  { ID_Menu: 'MNU-005', Nama_Menu: 'Butterschot Coffee B', Kategori: 'Coffee', Harga: 22000, Status_Aktif: 'Aktif' },
-  { ID_Menu: 'MNU-006', Nama_Menu: 'Choklat Huzelnut Coffee B', Kategori: 'Coffee', Harga: 15000, Status_Aktif: 'Aktif' },
-  { ID_Menu: 'MNU-007', Nama_Menu: 'Choklat Coffee B', Kategori: 'Non-Coffee', Harga: 12000, Status_Aktif: 'Aktif' },
-  { ID_Menu: 'MNU-008', Nama_Menu: 'Matcha Coffee B', Kategori: 'Non-Coffee', Harga: 15000, Status_Aktif: 'Aktif' },
+  { ID_Menu: 'MNU-001', Nama_Menu: 'Kopi Tubruk', Kategori: 'Coffee', Harga: 10000, Harga_Jual: 10000, HPP: 0, Harga_Member: 0, Status_Aktif: 'Aktif' },
+  { ID_Menu: 'MNU-002', Nama_Menu: 'Milk Coffee', Kategori: 'Coffee', Harga: 12000, Harga_Jual: 12000, HPP: 0, Harga_Member: 0, Status_Aktif: 'Aktif' },
+  { ID_Menu: 'MNU-003', Nama_Menu: 'Brown Sugar Coffee B', Kategori: 'Coffee', Harga: 15000, Harga_Jual: 15000, HPP: 0, Harga_Member: 0, Status_Aktif: 'Aktif' },
+  { ID_Menu: 'MNU-004', Nama_Menu: 'Huzelnut Coffee B', Kategori: 'Coffee', Harga: 20000, Harga_Jual: 20000, HPP: 0, Harga_Member: 0, Status_Aktif: 'Aktif' },
+  { ID_Menu: 'MNU-005', Nama_Menu: 'Butterschot Coffee B', Kategori: 'Coffee', Harga: 22000, Harga_Jual: 22000, HPP: 0, Harga_Member: 0, Status_Aktif: 'Aktif' },
+  { ID_Menu: 'MNU-006', Nama_Menu: 'Choklat Huzelnut Coffee B', Kategori: 'Coffee', Harga: 15000, Harga_Jual: 15000, HPP: 0, Harga_Member: 0, Status_Aktif: 'Aktif' },
+  { ID_Menu: 'MNU-007', Nama_Menu: 'Choklat Coffee B', Kategori: 'Non-Coffee', Harga: 12000, Harga_Jual: 12000, HPP: 0, Harga_Member: 0, Status_Aktif: 'Aktif' },
+  { ID_Menu: 'MNU-008', Nama_Menu: 'Matcha Coffee B', Kategori: 'Non-Coffee', Harga: 15000, Harga_Jual: 15000, HPP: 0, Harga_Member: 0, Status_Aktif: 'Aktif' },
 ];
 
 export const DEFAULT_STORE_SETTINGS: StoreSettings = {
@@ -196,5 +243,6 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   Tampilkan_Pelanggan: true,
   Lebar_Kertas: '58mm',
   Auto_Print_Bluetooth: false,
+  Modal_Awal_Laci: 0,
   accounts: DEFAULT_ACCOUNTS_CONFIG,
 };

@@ -7,6 +7,8 @@ import {
   DEFAULT_ACCOUNTS_CONFIG,
   DEFAULT_MENU_DATA,
   DEFAULT_STORE_SETTINGS,
+  ExpenseRecord,
+  MemberItem,
   MenuItem,
   MenuStatus,
   PromoItem,
@@ -20,7 +22,10 @@ export const STORAGE_KEYS = {
   MENU: 'coffeeb_menu',
   PROMO: 'coffeeb_promo',
   TRANSAKSI: 'coffeeb_transaksi',
+  MEMBERS: 'coffeeb_members',
+  PENGELUARAN: 'coffeeb_pengeluaran',
   PENDING_TX: 'coffeeb_pending_tx',
+  PENDING_EXPENSES: 'coffeeb_pending_expenses',
   PENDING_MUTATIONS: 'coffeeb_pending_mutations',
   SETTINGS: 'coffeeb_settings',
   LAST_SYNC: 'coffeeb_last_sync',
@@ -37,6 +42,8 @@ export interface ServerSnapshot {
   menu: MenuItem[];
   promo: PromoItem[];
   transaksi: TransactionRecord[];
+  members?: MemberItem[];
+  pengeluaran?: ExpenseRecord[];
   pengaturan: StoreSettings;
   lastSync: string;
   pendingMasterSyncCount?: number;
@@ -161,6 +168,10 @@ export function normalizeStoreSettings(
         ? '80mm'
         : '58mm',
     Auto_Print_Bluetooth: parseBooleanValue(raw.Auto_Print_Bluetooth, ref.Auto_Print_Bluetooth),
+    Modal_Awal_Laci:
+      raw.Modal_Awal_Laci !== undefined
+        ? Math.max(0, Math.round(Number(raw.Modal_Awal_Laci) || 0))
+        : ref.Modal_Awal_Laci ?? 0,
     accounts,
   };
 }
@@ -180,6 +191,7 @@ function serializeSettingsForSheets(s: StoreSettings): Record<string, string> {
     Tampilkan_Pelanggan: String(s.Tampilkan_Pelanggan),
     Lebar_Kertas: s.Lebar_Kertas,
     Auto_Print_Bluetooth: String(s.Auto_Print_Bluetooth),
+    Modal_Awal_Laci: String(Math.max(0, Math.round(Number(s.Modal_Awal_Laci) || 0))),
     Akun_Config: JSON.stringify(s.accounts),
   };
 }
@@ -234,6 +246,8 @@ async function directGasGetAll(url: string): Promise<{
   menu: MenuItem[];
   promo: PromoItem[];
   transaksi: TransactionRecord[];
+  members?: MemberItem[];
+  pengeluaran?: ExpenseRecord[];
   pengaturan: StoreSettings;
 }> {
   const cleanUrl = url.trim();
@@ -251,6 +265,8 @@ async function directGasGetAll(url: string): Promise<{
       menu?: MenuItem[];
       promo?: PromoItem[];
       transaksi?: TransactionRecord[];
+      members?: MemberItem[];
+      pengeluaran?: ExpenseRecord[];
       pengaturan?: Record<string, unknown>;
     };
   }>(res);
@@ -261,6 +277,8 @@ async function directGasGetAll(url: string): Promise<{
     menu: Array.isArray(json.data.menu) ? json.data.menu : [],
     promo: Array.isArray(json.data.promo) ? json.data.promo : [],
     transaksi: Array.isArray(json.data.transaksi) ? json.data.transaksi : [],
+    members: Array.isArray(json.data.members) ? json.data.members : undefined,
+    pengeluaran: Array.isArray(json.data.pengeluaran) ? json.data.pengeluaran : undefined,
     pengaturan: normalizeStoreSettings(json.data.pengaturan || {}, loadLocalSettings()),
   };
 }
@@ -403,6 +421,38 @@ export function saveLocalTransactions(txs: TransactionRecord[]): void {
   broadcastLocalSync('transaksi');
 }
 
+export function loadLocalMembers(): MemberItem[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.MEMBERS);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalMembers(members: MemberItem[]): void {
+  localStorage.setItem(STORAGE_KEYS.MEMBERS, JSON.stringify(members));
+  broadcastLocalSync('members');
+}
+
+export function loadLocalExpenses(): ExpenseRecord[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.PENGELUARAN);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalExpenses(expenses: ExpenseRecord[]): void {
+  localStorage.setItem(STORAGE_KEYS.PENGELUARAN, JSON.stringify(expenses));
+  broadcastLocalSync('pengeluaran');
+}
+
 export function loadPendingTransactions(): TransactionRecord[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.PENDING_TX);
@@ -416,6 +466,26 @@ export function loadPendingTransactions(): TransactionRecord[] {
 
 export function savePendingTransactions(txs: TransactionRecord[]): void {
   localStorage.setItem(STORAGE_KEYS.PENDING_TX, JSON.stringify(txs));
+}
+
+interface QueuedExpense {
+  expense: ExpenseRecord;
+  auth: AuthHeadersContext;
+}
+
+export function loadPendingExpenses(): QueuedExpense[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.PENDING_EXPENSES);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function savePendingExpenses(items: QueuedExpense[]): void {
+  localStorage.setItem(STORAGE_KEYS.PENDING_EXPENSES, JSON.stringify(items));
 }
 
 interface QueuedOwnerMutation {
@@ -503,6 +573,12 @@ export function persistSnapshotLocally(snap: ServerSnapshot): void {
   saveLocalMenu(Array.isArray(snap.menu) ? snap.menu : []);
   saveLocalPromo(Array.isArray(snap.promo) ? snap.promo : []);
   saveLocalTransactions(Array.isArray(snap.transaksi) ? snap.transaksi : []);
+  if (Array.isArray(snap.members)) {
+    saveLocalMembers(snap.members);
+  }
+  if (Array.isArray(snap.pengeluaran)) {
+    saveLocalExpenses(snap.pengeluaran);
+  }
   saveLocalSettings(normalizedSettings);
   if (snap.lastSync) {
     saveLastSyncTime(snap.lastSync);
@@ -654,6 +730,29 @@ export async function flushOfflineQueues(): Promise<number> {
     }
   }
   savePendingTransactions(remainingTxs);
+
+  const pendingExps = loadPendingExpenses();
+  const remainingExps: QueuedExpense[] = [];
+  for (const item of pendingExps) {
+    try {
+      const cleanExp = { ...item.expense };
+      delete cleanExp.syncPending;
+      const res = await fetch('/api/pos/expense', {
+        method: 'POST',
+        headers: buildAuthHeaders(item.auth),
+        body: JSON.stringify({ expense: cleanExp }),
+      });
+      await safeReadJsonResponse(res);
+      if (!res.ok && res.status >= 500) {
+        remainingExps.push(item);
+      } else {
+        flushedCount += 1;
+      }
+    } catch {
+      remainingExps.push(item);
+    }
+  }
+  savePendingExpenses(remainingExps);
 
   return flushedCount;
 }
@@ -895,6 +994,8 @@ export async function serverSyncAll(options?: {
         menu: remote.menu,
         promo: remote.promo,
         transaksi: mergedTx,
+        members: remote.members ?? loadLocalMembers(),
+        pengeluaran: remote.pengeluaran ?? loadLocalExpenses(),
         pengaturan: remote.pengaturan,
         lastSync: new Date().toISOString(),
         pendingMasterSyncCount: 0,
@@ -1022,6 +1123,8 @@ export async function apiConnectSheetsFromUrl(gasUrl: string): Promise<ServerSna
         menu: remote.menu,
         promo: remote.promo,
         transaksi: remote.transaksi.map((t) => ({ ...t, syncPending: false })),
+        members: remote.members ?? loadLocalMembers(),
+        pengeluaran: remote.pengeluaran ?? loadLocalExpenses(),
         pengaturan: remote.pengaturan,
         lastSync: new Date().toISOString(),
         pendingMasterSyncCount: 0,
@@ -1077,6 +1180,8 @@ export async function apiHydrateServerState(
           menu: loadLocalMenu(),
           promo: loadLocalPromo(),
           transaksi: loadLocalTransactions(),
+          members: loadLocalMembers(),
+          pengeluaran: loadLocalExpenses(),
           pengaturan: loadLocalSettings(),
           hasPendingLocalEdits: hasLocalMasterEdits(),
         },
@@ -1210,6 +1315,8 @@ export async function apiForcePullFromSheets(
         menu: remote.menu,
         promo: remote.promo,
         transaksi: remote.transaksi.map((t) => ({ ...t, syncPending: false })),
+        members: remote.members ?? loadLocalMembers(),
+        pengeluaran: remote.pengeluaran ?? loadLocalExpenses(),
         pengaturan: remote.pengaturan,
         lastSync: new Date().toISOString(),
         pendingMasterSyncCount: 0,
@@ -1273,6 +1380,110 @@ export async function apiDeletePromo(
   return sendOwnerAction(auth, { action: 'deletePromo', id });
 }
 
+export async function apiSaveMember(
+  item: MemberItem,
+  auth: AuthHeadersContext
+): Promise<{ synced: boolean; data?: ServerSnapshot }> {
+  return sendOwnerAction(auth, { action: 'saveMember', item });
+}
+
+export async function apiDeleteMember(
+  id: string,
+  auth: AuthHeadersContext
+): Promise<{ synced: boolean; data?: ServerSnapshot }> {
+  return sendOwnerAction(auth, { action: 'deleteMember', id });
+}
+
+export async function apiResetMemberPoints(
+  id: string,
+  akumulasiCup: number,
+  totalReward: number | undefined,
+  auth: AuthHeadersContext
+): Promise<{ synced: boolean; data?: ServerSnapshot }> {
+  return sendOwnerAction(auth, {
+    action: 'resetMemberPoints',
+    id,
+    akumulasiCup,
+    totalReward,
+  });
+}
+
+export async function apiAddExpense(
+  expense: ExpenseRecord,
+  auth: AuthHeadersContext
+): Promise<{ synced: boolean; data?: ServerSnapshot; expense?: ExpenseRecord }> {
+  const cleanExp = { ...expense };
+  delete cleanExp.syncPending;
+
+  try {
+    const res = await fetch('/api/pos/expense', {
+      method: 'POST',
+      headers: buildAuthHeaders(auth),
+      body: JSON.stringify({ expense: cleanExp }),
+    });
+    const json = await safeReadJsonResponse<{
+      status: string;
+      synced?: boolean;
+      message?: string;
+      expense?: ExpenseRecord;
+      data?: ServerSnapshot;
+    }>(res);
+    if (!res.ok || json.status === 'error') {
+      throw new Error(json.message || 'Gagal mencatat uang keluar.');
+    }
+    if (json.data) {
+      const normalizedData: ServerSnapshot = {
+        ...json.data,
+        pengaturan: normalizeStoreSettings(
+          (json.data.pengaturan as unknown as Record<string, unknown>) || {},
+          DEFAULT_STORE_SETTINGS
+        ),
+      };
+      persistSnapshotLocally(normalizedData);
+      return {
+        synced: json.synced !== false,
+        expense: json.expense,
+        data: normalizedData,
+      };
+    }
+    return { synced: json.synced !== false, expense: json.expense };
+  } catch (err) {
+    if (err instanceof BackendUnavailableError) {
+      const url = getSavedGasUrl();
+      if (url) {
+        try {
+          await directGasPost(url, { action: 'addExpense', expense: cleanExp });
+          return { synced: true, expense: cleanExp };
+        } catch {
+          // Fall through to queue
+        }
+      }
+    }
+    if (err instanceof BackendUnavailableError || err instanceof TypeError) {
+      const pending = loadPendingExpenses();
+      savePendingExpenses([{ expense: { ...cleanExp, syncPending: true }, auth }, ...pending]);
+      return { synced: false, expense: { ...cleanExp, syncPending: true } };
+    }
+    throw err;
+  }
+}
+
+export async function apiSaveExpense(
+  expense: ExpenseRecord,
+  auth: AuthHeadersContext
+): Promise<{ synced: boolean; data?: ServerSnapshot }> {
+  const cleanExp = { ...expense };
+  delete cleanExp.syncPending;
+  return sendOwnerAction(auth, { action: 'saveExpense', expense: cleanExp });
+}
+
+export async function apiDeleteExpense(
+  id: string,
+  auth: AuthHeadersContext
+): Promise<{ synced: boolean; data?: ServerSnapshot }> {
+  return sendOwnerAction(auth, { action: 'deleteExpense', id });
+}
+
 export async function apiSaveSettings(
   settings: StoreSettings,
   auth: AuthHeadersContext
@@ -1305,7 +1516,7 @@ export async function apiSetGasUrl(
 
 export async function apiAddTransaction(
   tx: TransactionRecord
-): Promise<{ synced: boolean; data?: ServerSnapshot }> {
+): Promise<{ synced: boolean; transaction?: TransactionRecord; data?: ServerSnapshot }> {
   const cleanTx = {
     No_Invoice: tx.No_Invoice,
     Tanggal: tx.Tanggal,
@@ -1323,6 +1534,14 @@ export async function apiAddTransaction(
     Metode_Bayar: tx.Metode_Bayar,
     Uang_Bayar: tx.Uang_Bayar,
     Kembalian: tx.Kembalian,
+    Tipe_Pelanggan: tx.Tipe_Pelanggan || 'Umum',
+    ID_Member: tx.ID_Member,
+    Nama_Member: tx.Nama_Member || '-',
+    Jumlah_Cup_Member: tx.Jumlah_Cup_Member || 0,
+    Akumulasi_Cup_Setelah: tx.Akumulasi_Cup_Setelah,
+    Total_Potongan_Member: tx.Total_Potongan_Member || 0,
+    Total_HPP: tx.Total_HPP || 0,
+    Catatan_Reward: tx.Catatan_Reward || '',
   };
 
   try {
@@ -1334,6 +1553,7 @@ export async function apiAddTransaction(
     const json = await safeReadJsonResponse<{
       status: string;
       synced?: boolean;
+      transaction?: TransactionRecord;
       data?: ServerSnapshot;
     }>(res);
     if (!res.ok || json.status === 'error') {
@@ -1348,9 +1568,13 @@ export async function apiAddTransaction(
         ),
       };
       persistSnapshotLocally(normalizedData);
-      return { synced: json.synced !== false, data: normalizedData };
+      return {
+        synced: json.synced !== false,
+        transaction: json.transaction,
+        data: normalizedData,
+      };
     }
-    return { synced: json.synced !== false };
+    return { synced: json.synced !== false, transaction: json.transaction };
   } catch (err) {
     if (err instanceof BackendUnavailableError) {
       const url = getSavedGasUrl();

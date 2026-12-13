@@ -615,6 +615,15 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                         </span>
                       </div>
                     )}
+                    {recalculated.Tipe_Pelanggan === 'Member' &&
+                      recalculated.Nama_Member &&
+                      recalculated.Nama_Member !== '-' && (
+                        <div className="pt-1 mt-1 border-t border-dotted border-neutral-300 text-[10px] font-semibold">
+                          Member: {recalculated.Nama_Member} | Cup:{' '}
+                          {recalculated.Akumulasi_Cup_Setelah ?? 0}/10
+                          {recalculated.Catatan_Reward ? ' (Free Cup Diklaim)' : ''}
+                        </div>
+                      )}
                   </>
                 )}
               </div>
@@ -627,9 +636,16 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                       <div className="font-semibold">{item.nama}</div>
                       <div className="flex justify-between text-[10px] tabular-nums">
                         <span>
-                          {item.qty} x {formatRupiah(item.harga)}
+                          {item.qty} x{' '}
+                          {item.isRewardFree || item.harga === 0
+                            ? 'GRATIS'
+                            : formatRupiah(item.harga)}
                         </span>
-                        <span className="font-semibold">{formatRupiah(item.subtotal)}</span>
+                        <span className="font-semibold">
+                          {item.isRewardFree || item.subtotal === 0
+                            ? 'Rp 0'
+                            : formatRupiah(item.subtotal)}
+                        </span>
                       </div>
                       {item.note && (
                         <div className="text-[10px] text-neutral-700 italic pl-2">
