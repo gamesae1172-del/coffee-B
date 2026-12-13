@@ -26,12 +26,12 @@ interface MenuPromoManagerProps {
   isSyncing?: boolean;
   pendingMasterCount?: number;
   onSyncAll?: () => Promise<{ synced: boolean }>;
-  onSaveMenu: (item: MenuItem) => Promise<{ synced: boolean }>;
-  onToggleMenuStatus: (id: string, nextStatus: MenuStatus) => Promise<{ synced: boolean }>;
-  onDeleteMenu: (id: string) => Promise<{ synced: boolean }>;
-  onSavePromo: (item: PromoItem) => Promise<{ synced: boolean }>;
-  onTogglePromoStatus: (id: string, nextStatus: PromoStatus) => Promise<{ synced: boolean }>;
-  onDeletePromo: (id: string) => Promise<{ synced: boolean }>;
+  onSaveMenu: (item: MenuItem) => Promise<{ synced: boolean; syncError?: string }>;
+  onToggleMenuStatus: (id: string, nextStatus: MenuStatus) => Promise<{ synced: boolean; syncError?: string }>;
+  onDeleteMenu: (id: string) => Promise<{ synced: boolean; syncError?: string }>;
+  onSavePromo: (item: PromoItem) => Promise<{ synced: boolean; syncError?: string }>;
+  onTogglePromoStatus: (id: string, nextStatus: PromoStatus) => Promise<{ synced: boolean; syncError?: string }>;
+  onDeletePromo: (id: string) => Promise<{ synced: boolean; syncError?: string }>;
   onLockOwner: () => void;
 }
 
@@ -74,12 +74,14 @@ export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
   const [isSavingPromo, setIsSavingPromo] = useState(false);
   const [confirmDeletePromoId, setConfirmDeletePromoId] = useState<string | null>(null);
 
-  const showSyncFeedback = (label: string, synced: boolean) => {
+  const showSyncFeedback = (label: string, synced: boolean, syncError?: string) => {
     setFeedback({
       type: synced ? 'ok' : 'warn',
       text: synced
         ? `${label} berhasil disimpan ke Google Sheets & terupdate ke semua akun.`
-        : `${label} disimpan di server & perangkat. Klik "Sinkronkan Data" untuk update ke Google Sheets.`,
+        : syncError
+        ? `${label} disimpan di server & perangkat, tetapi Google Sheets gagal update: ${syncError}`
+        : `${label} disimpan di server & perangkat. Klik "Sinkronkan Semua Akun" untuk update ke Google Sheets.`,
     });
   };
 
@@ -112,10 +114,12 @@ export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
   };
 
   const handleEditMenu = (item: MenuItem) => {
-    setEditingMenuId(item.ID_Menu);
+    const effectivePrice =
+      item.Harga_Jual && item.Harga_Jual > 0 ? item.Harga_Jual : item.Harga || 0;
+    setEditingMenuId(item.ID_Menu.trim() || null);
     setMenuName(item.Nama_Menu);
     setMenuCategory(item.Kategori);
-    setMenuPrice(String(item.Harga_Jual ?? item.Harga));
+    setMenuPrice(effectivePrice > 0 ? String(effectivePrice) : '');
     setMenuHpp(item.HPP ? String(item.HPP) : '');
     setMenuMemberPrice(item.Harga_Member ? String(item.Harga_Member) : '');
     setMenuStatus(item.Status_Aktif);
@@ -146,7 +150,7 @@ export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
         Status_Aktif: menuStatus,
       };
       const res = await onSaveMenu(payload);
-      showSyncFeedback(editingMenuId ? 'Perubahan menu' : 'Menu baru', res.synced);
+      showSyncFeedback(editingMenuId ? 'Perubahan menu' : 'Menu baru', res.synced, res.syncError);
       resetMenuForm();
     } catch (err) {
       setFeedback({
@@ -162,7 +166,7 @@ export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
     const nextStatus: MenuStatus = item.Status_Aktif === 'Aktif' ? 'Habis' : 'Aktif';
     try {
       const res = await onToggleMenuStatus(item.ID_Menu, nextStatus);
-      showSyncFeedback(`Status "${item.Nama_Menu}" (${nextStatus})`, res.synced);
+      showSyncFeedback(`Status "${item.Nama_Menu}" (${nextStatus})`, res.synced, res.syncError);
     } catch (err) {
       setFeedback({
         type: 'warn',
@@ -223,7 +227,7 @@ export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
         Status_Aktif: promoStatus,
       };
       const res = await onSavePromo(payload);
-      showSyncFeedback(editingPromoId ? 'Perubahan promo' : 'Promo baru', res.synced);
+      showSyncFeedback(editingPromoId ? 'Perubahan promo' : 'Promo baru', res.synced, res.syncError);
       resetPromoForm();
     } catch (err) {
       setFeedback({
@@ -239,7 +243,7 @@ export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
     const nextStatus: PromoStatus = item.Status_Aktif === 'Aktif' ? 'Nonaktif' : 'Aktif';
     try {
       const res = await onTogglePromoStatus(item.ID_Promo, nextStatus);
-      showSyncFeedback(`Promo "${item.Kode_Promo}" (${nextStatus})`, res.synced);
+      showSyncFeedback(`Promo "${item.Kode_Promo}" (${nextStatus})`, res.synced, res.syncError);
     } catch (err) {
       setFeedback({
         type: 'warn',
@@ -612,7 +616,7 @@ export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
                                     try {
                                       const res = await onDeleteMenu(item.ID_Menu);
                                       setConfirmDeleteMenuId(null);
-                                      showSyncFeedback(`Menu "${item.Nama_Menu}" dihapus`, res.synced);
+                                      showSyncFeedback(`Menu "${item.Nama_Menu}" dihapus`, res.synced, res.syncError);
                                     } catch (err) {
                                       setConfirmDeleteMenuId(null);
                                       setFeedback({
@@ -861,7 +865,8 @@ export const MenuPromoManager: React.FC<MenuPromoManagerProps> = ({
                                         setConfirmDeletePromoId(null);
                                         showSyncFeedback(
                                           `Promo "${promo.Kode_Promo}" dihapus`,
-                                          res.synced
+                                          res.synced,
+                                          res.syncError
                                         );
                                       } catch (err) {
                                         setConfirmDeletePromoId(null);

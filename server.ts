@@ -472,11 +472,18 @@ function loadInitialState(): ServerState {
   };
 }
 
+const SERVER_BOOT_ID = crypto.randomUUID();
 let state: ServerState = loadInitialState();
 let lastMutationAt = 0;
+let mutationSeq = 0;
 let lastSheetsPullAt = 0;
 let activeMutationCount = 0;
 let isSyncingSheets = false;
+
+function recordLocalMutation(): void {
+  lastMutationAt = Date.now();
+  mutationSeq += 1;
+}
 
 function persistState(): void {
   try {
@@ -491,6 +498,7 @@ function persistState(): void {
 const sseClients = new Set<Response>();
 
 export interface PublicServerState {
+  serverBootId: string;
   version: number;
   initialized: boolean;
   gasUrl: string;
@@ -506,6 +514,7 @@ export interface PublicServerState {
 
 function getPublicState(): PublicServerState {
   return {
+    serverBootId: SERVER_BOOT_ID,
     version: state.version,
     initialized: state.initialized,
     gasUrl: state.gasUrl,
@@ -1107,30 +1116,47 @@ async function syncWithGoogleSheets(options?: {
       }
     }
 
+    const seqAtPullStart = mutationSeq;
     const remote = await gasGetAll(targetUrl);
+
+    // CRITICAL: If any mutation occurred while gasGetAll was in flight, NEVER overwrite state with stale remote data!
+    if (
+      !options?.forcePullFromSheets &&
+      (mutationSeq !== seqAtPullStart ||
+        activeMutationCount > 0 ||
+        hasPendingMasterSync(state.pendingMasterSync))
+    ) {
+      return { syncedPendingCount, changed: false, masterPushed };
+    }
+
     lastSheetsPullAt = Date.now();
     const nextSettings = normalizeSettings(remote.pengaturan || {}, state.pengaturan);
 
-    // Preserve local HPP/Harga_Member if remote comes from older Code.gs without those columns
+    // Preserve local HPP/Harga_Member if remote comes from older Code.gs without those columns,
+    // and never wipe non-empty local menu catalog if remote.menu is unexpectedly empty unless forced.
     const localMenuMap = new Map(state.menu.map((m) => [m.ID_Menu.trim(), m]));
-    const mergedMenu = remote.menu.map((rm) => {
-      const id = String(rm.ID_Menu || '').trim();
-      const localMatch = localMenuMap.get(id);
-      const rawRec = rm as unknown as Record<string, unknown>;
-      const hasHppCol = rawRec.HPP !== undefined;
-      const hasMemberCol = rawRec.Harga_Member !== undefined;
-      const price = Math.max(0, Math.round(Number(rm.Harga_Jual ?? rm.Harga ?? 0)));
-      return {
-        ...rm,
-        ID_Menu: id,
-        Harga: price,
-        Harga_Jual: price,
-        HPP: hasHppCol ? Math.max(0, Math.round(Number(rm.HPP || 0))) : (localMatch?.HPP ?? 0),
-        Harga_Member: hasMemberCol
-          ? Math.max(0, Math.round(Number(rm.Harga_Member || 0)))
-          : (localMatch?.Harga_Member ?? 0),
-      };
-    });
+    const mergedMenu =
+      remote.menu.length === 0 && state.menu.length > 0 && !options?.forcePullFromSheets
+        ? state.menu
+        : remote.menu.map((rm) => {
+            const id = String(rm.ID_Menu || '').trim();
+            const localMatch = localMenuMap.get(id);
+            const rawRec = rm as unknown as Record<string, unknown>;
+            const hasHppCol = rawRec.HPP !== undefined;
+            const hasMemberCol = rawRec.Harga_Member !== undefined;
+            const rawPrice = Math.max(0, Math.round(Number(rm.Harga_Jual ?? rm.Harga ?? 0)));
+            const price = rawPrice > 0 ? rawPrice : (localMatch?.Harga_Jual ?? localMatch?.Harga ?? 0);
+            return {
+              ...rm,
+              ID_Menu: id || localMatch?.ID_Menu || `MNU-${Date.now().toString(36).toUpperCase()}`,
+              Harga: price,
+              Harga_Jual: price,
+              HPP: hasHppCol ? Math.max(0, Math.round(Number(rm.HPP || 0))) : (localMatch?.HPP ?? 0),
+              Harga_Member: hasMemberCol
+                ? Math.max(0, Math.round(Number(rm.Harga_Member || 0)))
+                : (localMatch?.Harga_Member ?? 0),
+            };
+          });
 
     const stillPendingTx = state.transaksi.filter((t) => t.syncPending);
     const mergedTx = [
@@ -1382,12 +1408,15 @@ async function startServer(): Promise<void> {
 
   app.get('/api/pos/state', async (req: Request, res: Response) => {
     const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const now = Date.now();
     if (
       forceRefresh &&
       state.gasUrl &&
       !hasPendingMasterSync(state.pendingMasterSync) &&
       !isSyncingSheets &&
-      activeMutationCount === 0
+      activeMutationCount === 0 &&
+      now - lastMutationAt >= 15000 &&
+      now - lastSheetsPullAt >= 5000
     ) {
       await syncWithGoogleSheets({ broadcastIfChanged: true }).catch(() => {});
     }
@@ -1585,7 +1614,7 @@ async function startServer(): Promise<void> {
         }
 
         state.transaksi = [{ ...tx, syncPending: Boolean(state.gasUrl) }, ...state.transaksi];
-        lastMutationAt = Date.now();
+        recordLocalMutation();
         bumpVersionAndBroadcast();
       }
 
@@ -1662,7 +1691,7 @@ async function startServer(): Promise<void> {
         syncPending: Boolean(state.gasUrl),
       };
       state.pengeluaran = [stored, ...state.pengeluaran];
-      lastMutationAt = Date.now();
+      recordLocalMutation();
       bumpVersionAndBroadcast();
 
       let synced = false;
@@ -1741,38 +1770,98 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    lastMutationAt = Date.now();
+    recordLocalMutation();
     activeMutationCount += 1;
 
     try {
       if (action === 'saveMenu') {
         const item = normalizeMenuItem((body.item as Partial<MenuItem>) || {});
-        const idx = state.menu.findIndex((m) => m.ID_Menu === item.ID_Menu);
+        const targetId = item.ID_Menu.trim();
+        const idx = state.menu.findIndex((m) => m.ID_Menu.trim() === targetId);
         if (idx >= 0) {
           state.menu = state.menu.map((m, i) => (i === idx ? item : m));
         } else {
           state.menu = [...state.menu, item];
         }
-        markMenuDirty(item.ID_Menu);
+        markMenuDirty(targetId);
         bumpVersionAndBroadcast();
 
         let synced = false;
         let syncError = '';
         if (state.gasUrl) {
           try {
-            await gasPost(state.gasUrl, { action: 'saveMenu', item });
-            state.pendingMasterSync.dirtyMenuIds = state.pendingMasterSync.dirtyMenuIds.filter(
-              (x) => x !== item.ID_Menu.trim()
-            );
-            state.lastSync = new Date().toISOString();
-            synced = true;
-            bumpVersionAndBroadcast();
+            const gasRes = await gasPost(state.gasUrl, { action: 'saveMenu', item });
+            const savedItem = (gasRes?.item || null) as Record<string, unknown> | null;
+            const savedPrice = savedItem
+              ? Math.round(Number(savedItem.Harga_Jual ?? savedItem.Harga ?? -1))
+              : item.Harga;
+            const savedName = savedItem
+              ? String(savedItem.Nama_Menu ?? item.Nama_Menu).trim()
+              : item.Nama_Menu.trim();
+            const savedHpp =
+              savedItem && savedItem.HPP !== undefined
+                ? Math.round(Number(savedItem.HPP || 0))
+                : undefined;
+            const savedMemberPrice =
+              savedItem && savedItem.Harga_Member !== undefined
+                ? Math.round(Number(savedItem.Harga_Member || 0))
+                : undefined;
+
+            const basicPersisted =
+              savedName === item.Nama_Menu.trim() && savedPrice === item.Harga;
+            const extendedSupported =
+              (item.HPP || 0) === 0 && (item.Harga_Member || 0) === 0
+                ? true
+                : savedHpp === (item.HPP || 0) &&
+                  savedMemberPrice === (item.Harga_Member || 0);
+
+            if (basicPersisted && extendedSupported) {
+              state.pendingMasterSync.dirtyMenuIds =
+                state.pendingMasterSync.dirtyMenuIds.filter((x) => x !== targetId);
+              state.lastSync = new Date().toISOString();
+              synced = true;
+              bumpVersionAndBroadcast();
+            } else {
+              // Fallback: try full syncPushAll in case row ID/columns needed full sync,
+              // otherwise keep item dirty so stale Google Sheets pull never reverts local edit.
+              try {
+                await gasPost(state.gasUrl, {
+                  action: 'syncPushAll',
+                  menu: state.menu,
+                });
+                state.pendingMasterSync.dirtyMenuIds =
+                  state.pendingMasterSync.dirtyMenuIds.filter((x) => x !== targetId);
+                state.lastSync = new Date().toISOString();
+                synced = true;
+                bumpVersionAndBroadcast();
+              } catch {
+                synced = basicPersisted;
+                if (!basicPersisted) {
+                  syncError =
+                    'Google Sheets belum memperbarui harga/nama menu. Perbarui & Deploy ulang Code.gs Web App Anda.';
+                } else if (!extendedSupported) {
+                  // Basic name & price persisted on older Code.gs; keep dirtyMenuIds only if needed,
+                  // or keep HPP/Harga_Member safely preserved via localMenuMap during pulls.
+                  state.pendingMasterSync.dirtyMenuIds =
+                    state.pendingMasterSync.dirtyMenuIds.filter((x) => x !== targetId);
+                  state.lastSync = new Date().toISOString();
+                  bumpVersionAndBroadcast();
+                }
+              }
+            }
           } catch (err) {
             synced = false;
-            syncError = err instanceof Error ? err.message : 'Gagal mengirim menu ke Google Sheets.';
+            syncError =
+              err instanceof Error ? err.message : 'Gagal mengirim menu ke Google Sheets.';
           }
         }
-        res.json({ status: 'ok', synced, syncError: syncError || undefined, item, data: getPublicState() });
+        res.json({
+          status: 'ok',
+          synced,
+          syncError: syncError || undefined,
+          item,
+          data: getPublicState(),
+        });
         return;
       }
 
@@ -1780,7 +1869,7 @@ async function startServer(): Promise<void> {
         const id = String(body.id || '').trim();
         const nextStatus: MenuStatus = body.status === 'Habis' ? 'Habis' : 'Aktif';
         state.menu = state.menu.map((m) =>
-          m.ID_Menu === id ? { ...m, Status_Aktif: nextStatus } : m
+          m.ID_Menu.trim() === id ? { ...m, Status_Aktif: nextStatus } : m
         );
         markMenuDirty(id);
         bumpVersionAndBroadcast();
@@ -1833,13 +1922,14 @@ async function startServer(): Promise<void> {
 
       if (action === 'savePromo') {
         const item = normalizePromoItem((body.item as Partial<PromoItem>) || {});
-        const idx = state.promo.findIndex((p) => p.ID_Promo === item.ID_Promo);
+        const targetId = item.ID_Promo.trim();
+        const idx = state.promo.findIndex((p) => p.ID_Promo.trim() === targetId);
         if (idx >= 0) {
           state.promo = state.promo.map((p, i) => (i === idx ? item : p));
         } else {
           state.promo = [...state.promo, item];
         }
-        markPromoDirty(item.ID_Promo);
+        markPromoDirty(targetId);
         bumpVersionAndBroadcast();
 
         let synced = false;
@@ -1848,7 +1938,7 @@ async function startServer(): Promise<void> {
           try {
             await gasPost(state.gasUrl, { action: 'savePromo', item });
             state.pendingMasterSync.dirtyPromoIds = state.pendingMasterSync.dirtyPromoIds.filter(
-              (x) => x !== item.ID_Promo.trim()
+              (x) => x !== targetId
             );
             state.lastSync = new Date().toISOString();
             synced = true;
@@ -1866,7 +1956,7 @@ async function startServer(): Promise<void> {
         const id = String(body.id || '').trim();
         const nextStatus: PromoStatus = body.status === 'Nonaktif' ? 'Nonaktif' : 'Aktif';
         state.promo = state.promo.map((p) =>
-          p.ID_Promo === id ? { ...p, Status_Aktif: nextStatus } : p
+          p.ID_Promo.trim() === id ? { ...p, Status_Aktif: nextStatus } : p
         );
         markPromoDirty(id);
         bumpVersionAndBroadcast();
@@ -2325,7 +2415,8 @@ async function startServer(): Promise<void> {
   setInterval(() => {
     if (!state.gasUrl || sseClients.size === 0) return;
     if (activeMutationCount > 0 || isSyncingSheets) return;
-    if (Date.now() - lastMutationAt < 8000) return;
+    const now = Date.now();
+    if (now - lastMutationAt < 15000) return;
 
     if (hasPendingMasterSync(state.pendingMasterSync)) {
       isSyncingSheets = true;
@@ -2347,6 +2438,7 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    if (now - lastSheetsPullAt < 12000) return;
     syncWithGoogleSheets({ broadcastIfChanged: true }).catch(() => {
       // Silent background retry
     });

@@ -140,6 +140,46 @@ function ensureSheetColumns_(sheet, headers) {
   }
 }
 
+function parseSheetNum_(val) {
+  if (typeof val === 'number') {
+    return isNaN(val) ? 0 : val;
+  }
+  const s = String(val || '').trim();
+  if (!s) return 0;
+  // Handle formatted IDR strings like "Rp 15.000" or "15,000"
+  const digits = s.replace(/[^\d-]/g, '');
+  if (!digits) return 0;
+  const n = Number(digits);
+  return isNaN(n) ? 0 : n;
+}
+
+function getMenuColumnMap_(sheet) {
+  const lastCol = Math.max(sheet.getLastColumn(), HEADERS.MENU.length);
+  const headerRow = sheet.getRange(1, 1, 1, lastCol).getValues()[0] || [];
+  const findCol = (names, fallbackIdx) => {
+    for (let i = 0; i < headerRow.length; i++) {
+      const h = String(headerRow[i] || '').trim().toLowerCase();
+      for (let j = 0; j < names.length; j++) {
+        if (h === names[j].toLowerCase()) return i;
+      }
+    }
+    return fallbackIdx;
+  };
+  return {
+    id: findCol(['ID_Menu', 'ID'], 0),
+    nama: findCol(['Nama_Menu', 'Nama'], 1),
+    kategori: findCol(['Kategori'], 2),
+    harga: findCol(['Harga_Jual', 'Harga'], 3),
+    status: findCol(['Status_Aktif', 'Status'], 4),
+    hpp: findCol(['HPP'], 5),
+    hargaMember: findCol(['Harga_Member'], 6),
+    width: Math.max(
+      lastCol,
+      HEADERS.MENU.length
+    ),
+  };
+}
+
 function ensureAllSheets_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const specs = [
@@ -310,21 +350,37 @@ function getAllData_() {
 
 function readMenu_() {
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAMES.MENU);
+  ensureSheetColumns_(sheet, HEADERS.MENU);
+  const col = getMenuColumnMap_(sheet);
   const values = sheet.getDataRange().getValues();
   if (values.length <= 1) return [];
-  return values.slice(1).filter((r) => r[0] || r[1]).map((r) => {
-    const hargaJual = Number(r[3] || 0);
-    return {
-      ID_Menu: String(r[0] || '').trim(),
-      Nama_Menu: String(r[1] || ''),
-      Kategori: String(r[2] || 'Coffee'),
+  const result = [];
+  const seenIds = {};
+  for (let i = 1; i < values.length; i++) {
+    const r = values[i];
+    const rawId = String(r[col.id] || '').trim();
+    const rawName = String(r[col.nama] || '').trim();
+    if (!rawId && !rawName) continue;
+    let id = rawId;
+    if (!id) {
+      id = 'MNU-ROW-' + (i + 1);
+      sheet.getRange(i + 1, col.id + 1).setNumberFormat('@').setValue(id);
+    }
+    if (seenIds[id]) continue;
+    seenIds[id] = true;
+    const hargaJual = Math.max(0, parseSheetNum_(r[col.harga]));
+    result.push({
+      ID_Menu: id,
+      Nama_Menu: rawName,
+      Kategori: String(r[col.kategori] || 'Coffee').trim() || 'Coffee',
       Harga: hargaJual,
       Harga_Jual: hargaJual,
-      Status_Aktif: String(r[4] || 'Aktif') === 'Habis' ? 'Habis' : 'Aktif',
-      HPP: Number(r[5] || 0),
-      Harga_Member: Number(r[6] || 0),
-    };
-  });
+      Status_Aktif: String(r[col.status] || 'Aktif').trim() === 'Habis' ? 'Habis' : 'Aktif',
+      HPP: Math.max(0, parseSheetNum_(r[col.hpp])),
+      Harga_Member: Math.max(0, parseSheetNum_(r[col.hargaMember])),
+    });
+  }
+  return result;
 }
 
 function readPromo_() {
@@ -450,72 +506,86 @@ function getSettingsMap_() {
 function upsertMenu_(item) {
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAMES.MENU);
   ensureSheetColumns_(sheet, HEADERS.MENU);
+  const col = getMenuColumnMap_(sheet);
   const values = sheet.getDataRange().getValues();
   const id = item.ID_Menu ? String(item.ID_Menu).trim() : 'MNU-' + Utilities.getUuid().slice(0, 6).toUpperCase();
-  const hargaJual = Number(item.Harga_Jual !== undefined ? item.Harga_Jual : item.Harga || 0);
-  const hpp = Number(item.HPP || 0);
-  const hargaMember = Number(item.Harga_Member || 0);
-  const row = [
-    id,
-    String(item.Nama_Menu || ''),
-    String(item.Kategori || 'Coffee'),
-    hargaJual,
-    item.Status_Aktif === 'Habis' ? 'Habis' : 'Aktif',
-    hpp,
-    hargaMember,
-  ];
+  const nama = String(item.Nama_Menu || '').trim();
+  const kategori = String(item.Kategori || 'Coffee').trim() || 'Coffee';
+  const hargaJual = Math.max(0, Math.round(parseSheetNum_(item.Harga_Jual !== undefined ? item.Harga_Jual : item.Harga)));
+  const statusAktif = item.Status_Aktif === 'Habis' ? 'Habis' : 'Aktif';
+  const hpp = Math.max(0, Math.round(parseSheetNum_(item.HPP)));
+  const hargaMember = Math.max(0, Math.round(parseSheetNum_(item.Harga_Member)));
 
+  const writeMenuRow = (rowNum, existingRow) => {
+    const rowLen = Math.max(col.width, existingRow ? existingRow.length : HEADERS.MENU.length);
+    const out = existingRow ? existingRow.slice() : [];
+    while (out.length < rowLen) out.push('');
+    out[col.id] = id;
+    out[col.nama] = nama;
+    out[col.kategori] = kategori;
+    out[col.harga] = hargaJual;
+    out[col.status] = statusAktif;
+    out[col.hpp] = hpp;
+    out[col.hargaMember] = hargaMember;
+
+    sheet.getRange(rowNum, col.id + 1).setNumberFormat('@');
+    sheet.getRange(rowNum, col.nama + 1).setNumberFormat('@');
+    sheet.getRange(rowNum, col.kategori + 1).setNumberFormat('@');
+    sheet.getRange(rowNum, col.status + 1).setNumberFormat('@');
+    sheet.getRange(rowNum, col.harga + 1).setNumberFormat('0');
+    sheet.getRange(rowNum, col.hpp + 1).setNumberFormat('0');
+    sheet.getRange(rowNum, col.hargaMember + 1).setNumberFormat('0');
+    sheet.getRange(rowNum, 1, 1, rowLen).setValues([out]);
+  };
+
+  let matchedRowNum = -1;
   for (let i = 1; i < values.length; i++) {
-    if (String(values[i][0] || '').trim() === id) {
-      const targetRange = sheet.getRange(i + 1, 1, 1, row.length);
-      sheet.getRange(i + 1, 1, 1, 3).setNumberFormat('@');
-      targetRange.setValues([row]);
-      return {
-        ID_Menu: row[0],
-        Nama_Menu: row[1],
-        Kategori: row[2],
-        Harga: row[3],
-        Harga_Jual: row[3],
-        Status_Aktif: row[4],
-        HPP: row[5],
-        Harga_Member: row[6],
-      };
+    const rowId = String(values[i][col.id] || '').trim();
+    const rowName = String(values[i][col.nama] || '').trim();
+    if (rowId === id || (!rowId && nama && rowName.toLowerCase() === nama.toLowerCase())) {
+      matchedRowNum = i + 1;
+      writeMenuRow(matchedRowNum, values[i]);
+      break;
     }
   }
 
-  const nextRow = sheet.getLastRow() + 1;
-  sheet.getRange(nextRow, 1, 1, 3).setNumberFormat('@');
-  sheet.getRange(nextRow, 1, 1, row.length).setValues([row]);
+  if (matchedRowNum < 0) {
+    const nextRow = sheet.getLastRow() + 1;
+    writeMenuRow(nextRow, null);
+  }
+
   return {
-    ID_Menu: row[0],
-    Nama_Menu: row[1],
-    Kategori: row[2],
-    Harga: row[3],
-    Harga_Jual: row[3],
-    Status_Aktif: row[4],
-    HPP: row[5],
-    Harga_Member: row[6],
+    ID_Menu: id,
+    Nama_Menu: nama,
+    Kategori: kategori,
+    Harga: hargaJual,
+    Harga_Jual: hargaJual,
+    Status_Aktif: statusAktif,
+    HPP: hpp,
+    Harga_Member: hargaMember,
   };
 }
 
 function toggleMenuStatus_(id, status) {
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAMES.MENU);
+  ensureSheetColumns_(sheet, HEADERS.MENU);
+  const col = getMenuColumnMap_(sheet);
   const values = sheet.getDataRange().getValues();
   const targetId = String(id || '').trim();
   const nextStatus = status === 'Habis' ? 'Habis' : 'Aktif';
   for (let i = 1; i < values.length; i++) {
-    if (String(values[i][0] || '').trim() === targetId) {
-      sheet.getRange(i + 1, 5).setValue(nextStatus);
-      const hargaJual = Number(values[i][3] || 0);
+    if (String(values[i][col.id] || '').trim() === targetId) {
+      sheet.getRange(i + 1, col.status + 1).setNumberFormat('@').setValue(nextStatus);
+      const hargaJual = Math.max(0, parseSheetNum_(values[i][col.harga]));
       return {
-        ID_Menu: String(values[i][0]).trim(),
-        Nama_Menu: String(values[i][1]),
-        Kategori: String(values[i][2]),
+        ID_Menu: String(values[i][col.id]).trim(),
+        Nama_Menu: String(values[i][col.nama] || ''),
+        Kategori: String(values[i][col.kategori] || 'Coffee'),
         Harga: hargaJual,
         Harga_Jual: hargaJual,
         Status_Aktif: nextStatus,
-        HPP: Number(values[i][5] || 0),
-        Harga_Member: Number(values[i][6] || 0),
+        HPP: Math.max(0, parseSheetNum_(values[i][col.hpp])),
+        Harga_Member: Math.max(0, parseSheetNum_(values[i][col.hargaMember])),
       };
     }
   }
@@ -775,20 +845,25 @@ function syncPushAll_(payload) {
   if (Array.isArray(payload.menu)) {
     const menuSheet = getOrCreateSheet_(ss, SHEET_NAMES.MENU, HEADERS.MENU);
     const lastRow = menuSheet.getLastRow();
+    const lastCol = Math.max(menuSheet.getLastColumn(), HEADERS.MENU.length);
+    menuSheet.getRange(1, 1, 1, HEADERS.MENU.length).setValues([HEADERS.MENU]);
     if (lastRow > 1) {
-      menuSheet.getRange(2, 1, lastRow - 1, HEADERS.MENU.length).clearContent();
+      menuSheet.getRange(2, 1, lastRow - 1, lastCol).clearContent();
     }
     if (payload.menu.length > 0) {
       const rows = payload.menu.map((item) => [
         item.ID_Menu ? String(item.ID_Menu).trim() : 'MNU-' + Utilities.getUuid().slice(0, 6).toUpperCase(),
         String(item.Nama_Menu || ''),
         String(item.Kategori || 'Coffee'),
-        Number(item.Harga_Jual !== undefined ? item.Harga_Jual : item.Harga || 0),
+        Math.max(0, Math.round(parseSheetNum_(item.Harga_Jual !== undefined ? item.Harga_Jual : item.Harga))),
         item.Status_Aktif === 'Habis' ? 'Habis' : 'Aktif',
-        Number(item.HPP || 0),
-        Number(item.Harga_Member || 0),
+        Math.max(0, Math.round(parseSheetNum_(item.HPP))),
+        Math.max(0, Math.round(parseSheetNum_(item.Harga_Member))),
       ]);
       menuSheet.getRange(2, 1, rows.length, 3).setNumberFormat('@');
+      menuSheet.getRange(2, 4, rows.length, 1).setNumberFormat('0');
+      menuSheet.getRange(2, 5, rows.length, 1).setNumberFormat('@');
+      menuSheet.getRange(2, 6, rows.length, 2).setNumberFormat('0');
       menuSheet.getRange(2, 1, rows.length, HEADERS.MENU.length).setValues(rows);
     }
   }

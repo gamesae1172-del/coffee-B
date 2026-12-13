@@ -131,6 +131,9 @@ export default function App() {
     text: string;
   } | null>(null);
   const bootstrappedRef = useRef(false);
+  const lastSnapshotMetaRef = useRef<{ bootId?: string; version: number }>({
+    version: 0,
+  });
 
   // Active logged-in account (only 3: owner, kasir1, kasir2) in memory
   const [accountSession, setAccountSession] = useState<AuthAccountSession | null>(null);
@@ -155,7 +158,7 @@ export default function App() {
     const savedUrl = getSavedGasUrl();
     if (snap.initialized === false && (hasLocalMasterEdits() || Boolean(savedUrl))) {
       // Never overwrite local Owner edits or connected Google Sheets config with uninitialized server defaults
-      if (savedUrl && !bootstrappedRef.current) {
+      if (savedUrl && !hasLocalMasterEdits() && !bootstrappedRef.current) {
         bootstrappedRef.current = true;
         apiBootstrapSheets(savedUrl)
           .then((bootSnap) => {
@@ -169,6 +172,18 @@ export default function App() {
       }
       return;
     }
+
+    if (
+      snap.serverBootId &&
+      lastSnapshotMetaRef.current.bootId === snap.serverBootId &&
+      snap.version < lastSnapshotMetaRef.current.version
+    ) {
+      return;
+    }
+    lastSnapshotMetaRef.current = {
+      bootId: snap.serverBootId,
+      version: snap.version,
+    };
 
     persistSnapshotLocally(snap);
     setMenu(Array.isArray(snap.menu) ? snap.menu : []);
@@ -627,98 +642,156 @@ export default function App() {
 
   // Menu Actions
   const handleSaveMenu = async (item: MenuItem) => {
+    const prevMenu = menu;
+    const prevHasEdits = hasLocalMasterEdits();
+    const targetId = item.ID_Menu.trim();
     setHasLocalMasterEdits(true);
-    const updated = menu.some((m) => m.ID_Menu === item.ID_Menu)
-      ? menu.map((m) => (m.ID_Menu === item.ID_Menu ? item : m))
+    const updated = menu.some((m) => m.ID_Menu.trim() === targetId)
+      ? menu.map((m) => (m.ID_Menu.trim() === targetId ? item : m))
       : [...menu, item];
     setMenu(updated);
     saveLocalMenu(updated);
-    const res = await apiSaveMenu(item, authHeadersContext);
-    if (res.data) {
-      applyServerSnapshot(res.data);
-    } else if (!res.synced) {
-      setPendingMasterCount((c) => Math.max(1, c));
+    try {
+      const res = await apiSaveMenu(item, authHeadersContext);
+      if (res.data) {
+        applyServerSnapshot(res.data);
+      } else if (!res.synced) {
+        setPendingMasterCount((c) => Math.max(1, c));
+      }
+      return { synced: res.synced, syncError: res.syncError };
+    } catch (err) {
+      setMenu(prevMenu);
+      saveLocalMenu(prevMenu);
+      setHasLocalMasterEdits(prevHasEdits);
+      throw err;
     }
-    return { synced: res.synced };
   };
 
   const handleToggleMenuStatus = async (id: string, nextStatus: MenuStatus) => {
+    const prevMenu = menu;
+    const prevHasEdits = hasLocalMasterEdits();
+    const targetId = id.trim();
     setHasLocalMasterEdits(true);
     const updated = menu.map((m) =>
-      m.ID_Menu === id ? { ...m, Status_Aktif: nextStatus } : m
+      m.ID_Menu.trim() === targetId ? { ...m, Status_Aktif: nextStatus } : m
     );
     setMenu(updated);
     saveLocalMenu(updated);
-    const res = await apiToggleMenuStatus(id, nextStatus, authHeadersContext);
-    if (res.data) {
-      applyServerSnapshot(res.data);
-    } else if (!res.synced) {
-      setPendingMasterCount((c) => Math.max(1, c));
+    try {
+      const res = await apiToggleMenuStatus(targetId, nextStatus, authHeadersContext);
+      if (res.data) {
+        applyServerSnapshot(res.data);
+      } else if (!res.synced) {
+        setPendingMasterCount((c) => Math.max(1, c));
+      }
+      return { synced: res.synced, syncError: res.syncError };
+    } catch (err) {
+      setMenu(prevMenu);
+      saveLocalMenu(prevMenu);
+      setHasLocalMasterEdits(prevHasEdits);
+      throw err;
     }
-    return { synced: res.synced };
   };
 
   const handleDeleteMenu = async (id: string) => {
-    setHasLocalMasterEdits(true);
+    const prevMenu = menu;
+    const prevHasEdits = hasLocalMasterEdits();
     const targetId = id.trim();
+    setHasLocalMasterEdits(true);
     const updated = menu.filter((m) => m.ID_Menu.trim() !== targetId);
     setMenu(updated);
     saveLocalMenu(updated);
-    const res = await apiDeleteMenu(targetId, authHeadersContext);
-    if (res.data) {
-      applyServerSnapshot(res.data);
-    } else if (!res.synced) {
-      setPendingMasterCount((c) => Math.max(1, c));
+    try {
+      const res = await apiDeleteMenu(targetId, authHeadersContext);
+      if (res.data) {
+        applyServerSnapshot(res.data);
+      } else if (!res.synced) {
+        setPendingMasterCount((c) => Math.max(1, c));
+      }
+      return { synced: res.synced, syncError: res.syncError };
+    } catch (err) {
+      setMenu(prevMenu);
+      saveLocalMenu(prevMenu);
+      setHasLocalMasterEdits(prevHasEdits);
+      throw err;
     }
-    return { synced: res.synced };
   };
 
   // Promo Actions
   const handleSavePromo = async (item: PromoItem) => {
+    const prevPromos = promos;
+    const prevHasEdits = hasLocalMasterEdits();
+    const targetId = item.ID_Promo.trim();
     setHasLocalMasterEdits(true);
-    const updated = promos.some((p) => p.ID_Promo === item.ID_Promo)
-      ? promos.map((p) => (p.ID_Promo === item.ID_Promo ? item : p))
+    const updated = promos.some((p) => p.ID_Promo.trim() === targetId)
+      ? promos.map((p) => (p.ID_Promo.trim() === targetId ? item : p))
       : [...promos, item];
     setPromos(updated);
     saveLocalPromo(updated);
-    const res = await apiSavePromo(item, authHeadersContext);
-    if (res.data) {
-      applyServerSnapshot(res.data);
-    } else if (!res.synced) {
-      setPendingMasterCount((c) => Math.max(1, c));
+    try {
+      const res = await apiSavePromo(item, authHeadersContext);
+      if (res.data) {
+        applyServerSnapshot(res.data);
+      } else if (!res.synced) {
+        setPendingMasterCount((c) => Math.max(1, c));
+      }
+      return { synced: res.synced, syncError: res.syncError };
+    } catch (err) {
+      setPromos(prevPromos);
+      saveLocalPromo(prevPromos);
+      setHasLocalMasterEdits(prevHasEdits);
+      throw err;
     }
-    return { synced: res.synced };
   };
 
   const handleTogglePromoStatus = async (id: string, nextStatus: PromoStatus) => {
+    const prevPromos = promos;
+    const prevHasEdits = hasLocalMasterEdits();
+    const targetId = id.trim();
     setHasLocalMasterEdits(true);
     const updated = promos.map((p) =>
-      p.ID_Promo === id ? { ...p, Status_Aktif: nextStatus } : p
+      p.ID_Promo.trim() === targetId ? { ...p, Status_Aktif: nextStatus } : p
     );
     setPromos(updated);
     saveLocalPromo(updated);
-    const res = await apiTogglePromoStatus(id, nextStatus, authHeadersContext);
-    if (res.data) {
-      applyServerSnapshot(res.data);
-    } else if (!res.synced) {
-      setPendingMasterCount((c) => Math.max(1, c));
+    try {
+      const res = await apiTogglePromoStatus(targetId, nextStatus, authHeadersContext);
+      if (res.data) {
+        applyServerSnapshot(res.data);
+      } else if (!res.synced) {
+        setPendingMasterCount((c) => Math.max(1, c));
+      }
+      return { synced: res.synced, syncError: res.syncError };
+    } catch (err) {
+      setPromos(prevPromos);
+      saveLocalPromo(prevPromos);
+      setHasLocalMasterEdits(prevHasEdits);
+      throw err;
     }
-    return { synced: res.synced };
   };
 
   const handleDeletePromo = async (id: string) => {
-    setHasLocalMasterEdits(true);
+    const prevPromos = promos;
+    const prevHasEdits = hasLocalMasterEdits();
     const targetId = id.trim();
+    setHasLocalMasterEdits(true);
     const updated = promos.filter((p) => p.ID_Promo.trim() !== targetId);
     setPromos(updated);
     saveLocalPromo(updated);
-    const res = await apiDeletePromo(targetId, authHeadersContext);
-    if (res.data) {
-      applyServerSnapshot(res.data);
-    } else if (!res.synced) {
-      setPendingMasterCount((c) => Math.max(1, c));
+    try {
+      const res = await apiDeletePromo(targetId, authHeadersContext);
+      if (res.data) {
+        applyServerSnapshot(res.data);
+      } else if (!res.synced) {
+        setPendingMasterCount((c) => Math.max(1, c));
+      }
+      return { synced: res.synced, syncError: res.syncError };
+    } catch (err) {
+      setPromos(prevPromos);
+      saveLocalPromo(prevPromos);
+      setHasLocalMasterEdits(prevHasEdits);
+      throw err;
     }
-    return { synced: res.synced };
   };
 
   // Settings & Hak Akses Actions

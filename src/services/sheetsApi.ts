@@ -36,6 +36,7 @@ export const STORAGE_KEYS = {
 const SYNC_CHANNEL_NAME = 'coffeeb_pos_sync';
 
 export interface ServerSnapshot {
+  serverBootId?: string;
   version: number;
   initialized?: boolean;
   gasUrl: string;
@@ -1331,7 +1332,7 @@ export async function apiForcePullFromSheets(
 export async function apiSaveMenu(
   item: MenuItem,
   auth: AuthHeadersContext
-): Promise<{ synced: boolean; data?: ServerSnapshot }> {
+): Promise<{ synced: boolean; syncError?: string; data?: ServerSnapshot }> {
   return sendOwnerAction(auth, { action: 'saveMenu', item });
 }
 
@@ -1339,7 +1340,7 @@ export async function apiToggleMenuStatus(
   id: string,
   status: MenuStatus,
   auth: AuthHeadersContext
-): Promise<{ synced: boolean; data?: ServerSnapshot }> {
+): Promise<{ synced: boolean; syncError?: string; data?: ServerSnapshot }> {
   return sendOwnerAction(auth, {
     action: 'toggleMenuStatus',
     id,
@@ -1350,14 +1351,14 @@ export async function apiToggleMenuStatus(
 export async function apiDeleteMenu(
   id: string,
   auth: AuthHeadersContext
-): Promise<{ synced: boolean; data?: ServerSnapshot }> {
+): Promise<{ synced: boolean; syncError?: string; data?: ServerSnapshot }> {
   return sendOwnerAction(auth, { action: 'deleteMenu', id });
 }
 
 export async function apiSavePromo(
   item: PromoItem,
   auth: AuthHeadersContext
-): Promise<{ synced: boolean; data?: ServerSnapshot }> {
+): Promise<{ synced: boolean; syncError?: string; data?: ServerSnapshot }> {
   return sendOwnerAction(auth, { action: 'savePromo', item });
 }
 
@@ -1365,7 +1366,7 @@ export async function apiTogglePromoStatus(
   id: string,
   status: PromoStatus,
   auth: AuthHeadersContext
-): Promise<{ synced: boolean; data?: ServerSnapshot }> {
+): Promise<{ synced: boolean; syncError?: string; data?: ServerSnapshot }> {
   return sendOwnerAction(auth, {
     action: 'togglePromoStatus',
     id,
@@ -1376,7 +1377,7 @@ export async function apiTogglePromoStatus(
 export async function apiDeletePromo(
   id: string,
   auth: AuthHeadersContext
-): Promise<{ synced: boolean; data?: ServerSnapshot }> {
+): Promise<{ synced: boolean; syncError?: string; data?: ServerSnapshot }> {
   return sendOwnerAction(auth, { action: 'deletePromo', id });
 }
 
