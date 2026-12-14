@@ -47,7 +47,18 @@ const HEADERS = {
     'Catatan_Reward',
   ],
   PENGATURAN: ['Parameter', 'Nilai'],
-  MEMBERS: ['ID_Member', 'Nama_Guru', 'Akumulasi_Cup', 'Total_Reward_Diklaim', 'Status'],
+  MEMBERS: [
+    'ID_Member',
+    'Nama_Guru',
+    'Akumulasi_Cup',
+    'Total_Reward_Diklaim',
+    'Status',
+    'Total_Transaksi',
+    'Total_Cup_Terbeli',
+    'Total_Belanja',
+    'Total_Diskon_Member',
+    'Terakhir_Beli',
+  ],
   PENGELUARAN: [
     'ID_Pengeluaran',
     'Tanggal_Waktu',
@@ -180,6 +191,33 @@ function getMenuColumnMap_(sheet) {
   };
 }
 
+function getMembersColumnMap_(sheet) {
+  const lastCol = Math.max(sheet.getLastColumn(), HEADERS.MEMBERS.length);
+  const headerRow = sheet.getRange(1, 1, 1, lastCol).getValues()[0] || [];
+  const findCol = (names, fallbackIdx) => {
+    for (let i = 0; i < headerRow.length; i++) {
+      const h = String(headerRow[i] || '').trim().toLowerCase();
+      for (let j = 0; j < names.length; j++) {
+        if (h === names[j].toLowerCase()) return i;
+      }
+    }
+    return fallbackIdx;
+  };
+  return {
+    id: findCol(['ID_Member', 'ID'], 0),
+    nama: findCol(['Nama_Guru', 'Nama_Member', 'Nama'], 1),
+    akumulasiCup: findCol(['Akumulasi_Cup', 'Poin_Cup'], 2),
+    totalReward: findCol(['Total_Reward_Diklaim', 'Reward_Diklaim'], 3),
+    status: findCol(['Status'], 4),
+    totalTransaksi: findCol(['Total_Transaksi'], 5),
+    totalCupTerbeli: findCol(['Total_Cup_Terbeli'], 6),
+    totalBelanja: findCol(['Total_Belanja'], 7),
+    totalDiskonMember: findCol(['Total_Diskon_Member', 'Total_Potongan_Member'], 8),
+    terakhirBeli: findCol(['Terakhir_Beli', 'Tanggal_Terakhir'], 9),
+    width: Math.max(lastCol, HEADERS.MEMBERS.length),
+  };
+}
+
 function ensureAllSheets_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const specs = [
@@ -307,9 +345,9 @@ function doPost(e) {
     }
 
     if (action === 'addTransaction') {
-      const tx = appendTransaction_(payload.transaction || {});
+      const result = appendTransaction_(payload.transaction || {}, false);
       SpreadsheetApp.flush();
-      return jsonResponse_({ status: 'ok', transaction: tx });
+      return jsonResponse_({ status: 'ok', transaction: result.tx, member: result.member });
     }
 
     if (action === 'saveSettings') {
@@ -401,15 +439,45 @@ function readPromo_() {
 function readMembers_() {
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAMES.MEMBERS);
   if (!sheet) return [];
+  ensureSheetColumns_(sheet, HEADERS.MEMBERS);
+  const col = getMembersColumnMap_(sheet);
   const values = sheet.getDataRange().getValues();
   if (values.length <= 1) return [];
-  return values.slice(1).filter((r) => r[0] || r[1]).map((r) => ({
-    ID_Member: String(r[0] || '').trim(),
-    Nama_Guru: String(r[1] || '').trim(),
-    Akumulasi_Cup: Math.max(0, Number(r[2] || 0)),
-    Total_Reward_Diklaim: Math.max(0, Number(r[3] || 0)),
-    Status: String(r[4] || 'Aktif') === 'Nonaktif' ? 'Nonaktif' : 'Aktif',
-  }));
+  const tz = Session.getScriptTimeZone() || 'Asia/Jakarta';
+  const result = [];
+  const seenIds = {};
+  for (let i = 1; i < values.length; i++) {
+    const r = values[i];
+    const rawId = String(r[col.id] || '').trim();
+    const rawName = String(r[col.nama] || '').trim();
+    if (!rawId && !rawName) continue;
+    let id = rawId;
+    if (!id) {
+      id = 'MBR-ROW-' + (i + 1);
+      sheet.getRange(i + 1, col.id + 1).setNumberFormat('@').setValue(id);
+    }
+    const idKey = id.toLowerCase();
+    if (seenIds[idKey]) continue;
+    seenIds[idKey] = true;
+    const rawLastBuy = r[col.terakhirBeli];
+    const terakhirBeli =
+      rawLastBuy instanceof Date
+        ? Utilities.formatDate(rawLastBuy, tz, 'yyyy-MM-dd HH:mm')
+        : String(rawLastBuy || '').replace(/^'/, '').trim();
+    result.push({
+      ID_Member: id,
+      Nama_Guru: rawName,
+      Akumulasi_Cup: Math.max(0, Math.round(parseSheetNum_(r[col.akumulasiCup]))),
+      Total_Reward_Diklaim: Math.max(0, Math.round(parseSheetNum_(r[col.totalReward]))),
+      Status: String(r[col.status] || 'Aktif').trim() === 'Nonaktif' ? 'Nonaktif' : 'Aktif',
+      Total_Transaksi: Math.max(0, Math.round(parseSheetNum_(r[col.totalTransaksi]))),
+      Total_Cup_Terbeli: Math.max(0, Math.round(parseSheetNum_(r[col.totalCupTerbeli]))),
+      Total_Belanja: Math.max(0, Math.round(parseSheetNum_(r[col.totalBelanja]))),
+      Total_Diskon_Member: Math.max(0, Math.round(parseSheetNum_(r[col.totalDiskonMember]))),
+      Terakhir_Beli: terakhirBeli,
+    });
+  }
+  return result;
 }
 
 function readExpenses_() {
@@ -659,43 +727,166 @@ function togglePromoStatus_(id, status) {
   throw new Error('Promo tidak ditemukan: ' + id);
 }
 
+function writeMemberRow_(sheet, col, rowNum, existingRow, memberObj) {
+  const rowLen = Math.max(col.width, existingRow ? existingRow.length : HEADERS.MEMBERS.length);
+  const out = existingRow ? existingRow.slice() : [];
+  while (out.length < rowLen) out.push('');
+  out[col.id] = memberObj.ID_Member;
+  out[col.nama] = memberObj.Nama_Guru;
+  out[col.akumulasiCup] = memberObj.Akumulasi_Cup;
+  out[col.totalReward] = memberObj.Total_Reward_Diklaim;
+  out[col.status] = memberObj.Status;
+  out[col.totalTransaksi] = memberObj.Total_Transaksi;
+  out[col.totalCupTerbeli] = memberObj.Total_Cup_Terbeli;
+  out[col.totalBelanja] = memberObj.Total_Belanja;
+  out[col.totalDiskonMember] = memberObj.Total_Diskon_Member;
+  out[col.terakhirBeli] = memberObj.Terakhir_Beli;
+
+  sheet.getRange(rowNum, col.id + 1).setNumberFormat('@');
+  sheet.getRange(rowNum, col.nama + 1).setNumberFormat('@');
+  sheet.getRange(rowNum, col.status + 1).setNumberFormat('@');
+  sheet.getRange(rowNum, col.terakhirBeli + 1).setNumberFormat('@');
+  sheet.getRange(rowNum, col.akumulasiCup + 1).setNumberFormat('0');
+  sheet.getRange(rowNum, col.totalReward + 1).setNumberFormat('0');
+  sheet.getRange(rowNum, col.totalTransaksi + 1).setNumberFormat('0');
+  sheet.getRange(rowNum, col.totalCupTerbeli + 1).setNumberFormat('0');
+  sheet.getRange(rowNum, col.totalBelanja + 1).setNumberFormat('0');
+  sheet.getRange(rowNum, col.totalDiskonMember + 1).setNumberFormat('0');
+  sheet.getRange(rowNum, 1, 1, rowLen).setValues([out]);
+}
+
 function upsertMember_(item) {
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAMES.MEMBERS);
   ensureSheetColumns_(sheet, HEADERS.MEMBERS);
+  const col = getMembersColumnMap_(sheet);
   const values = sheet.getDataRange().getValues();
-  const id = item.ID_Member ? String(item.ID_Member).trim() : 'MBR-' + Utilities.getUuid().slice(0, 6).toUpperCase();
-  const row = [
-    id,
-    String(item.Nama_Guru || '').trim(),
-    Math.max(0, Number(item.Akumulasi_Cup || 0)),
-    Math.max(0, Number(item.Total_Reward_Diklaim || 0)),
-    item.Status === 'Nonaktif' ? 'Nonaktif' : 'Aktif',
-  ];
+  const tz = Session.getScriptTimeZone() || 'Asia/Jakarta';
+  const rawId = item.ID_Member ? String(item.ID_Member).trim() : '';
+  const nama = String(item.Nama_Guru || '').trim();
+  const idLower = rawId.toLowerCase();
+  const namaLower = nama.toLowerCase();
 
+  let matchedRowIdx = -1;
   for (let i = 1; i < values.length; i++) {
-    if (String(values[i][0] || '').trim() === id) {
-      sheet.getRange(i + 1, 1, 1, 2).setNumberFormat('@');
-      sheet.getRange(i + 1, 1, 1, row.length).setValues([row]);
-      return {
-        ID_Member: row[0],
-        Nama_Guru: row[1],
-        Akumulasi_Cup: row[2],
-        Total_Reward_Diklaim: row[3],
-        Status: row[4],
-      };
+    const rowIdLower = String(values[i][col.id] || '').trim().toLowerCase();
+    const rowNameLower = String(values[i][col.nama] || '').trim().toLowerCase();
+    if ((idLower && rowIdLower === idLower) || (namaLower && rowNameLower === namaLower)) {
+      matchedRowIdx = i;
+      break;
     }
   }
 
-  const nextRow = sheet.getLastRow() + 1;
-  sheet.getRange(nextRow, 1, 1, 2).setNumberFormat('@');
-  sheet.getRange(nextRow, 1, 1, row.length).setValues([row]);
-  return {
-    ID_Member: row[0],
-    Nama_Guru: row[1],
-    Akumulasi_Cup: row[2],
-    Total_Reward_Diklaim: row[3],
-    Status: row[4],
+  const existingRow = matchedRowIdx >= 0 ? values[matchedRowIdx] : null;
+  const resolvedId =
+    rawId ||
+    (existingRow ? String(existingRow[col.id] || '').trim() : '') ||
+    'MBR-' + Utilities.getUuid().slice(0, 6).toUpperCase();
+  const resolvedNama =
+    nama || (existingRow ? String(existingRow[col.nama] || '').trim() : '');
+
+  const existingLastBuyRaw = existingRow ? existingRow[col.terakhirBeli] : '';
+  const existingLastBuy =
+    existingLastBuyRaw instanceof Date
+      ? Utilities.formatDate(existingLastBuyRaw, tz, 'yyyy-MM-dd HH:mm')
+      : String(existingLastBuyRaw || '').replace(/^'/, '').trim();
+
+  const memberObj = {
+    ID_Member: resolvedId,
+    Nama_Guru: resolvedNama,
+    Akumulasi_Cup: Math.max(0, Math.round(parseSheetNum_(item.Akumulasi_Cup))),
+    Total_Reward_Diklaim: Math.max(0, Math.round(parseSheetNum_(item.Total_Reward_Diklaim))),
+    Status: item.Status === 'Nonaktif' ? 'Nonaktif' : 'Aktif',
+    Total_Transaksi:
+      item.Total_Transaksi !== undefined
+        ? Math.max(0, Math.round(parseSheetNum_(item.Total_Transaksi)))
+        : existingRow
+        ? Math.max(0, Math.round(parseSheetNum_(existingRow[col.totalTransaksi])))
+        : 0,
+    Total_Cup_Terbeli:
+      item.Total_Cup_Terbeli !== undefined
+        ? Math.max(0, Math.round(parseSheetNum_(item.Total_Cup_Terbeli)))
+        : existingRow
+        ? Math.max(0, Math.round(parseSheetNum_(existingRow[col.totalCupTerbeli])))
+        : 0,
+    Total_Belanja:
+      item.Total_Belanja !== undefined
+        ? Math.max(0, Math.round(parseSheetNum_(item.Total_Belanja)))
+        : existingRow
+        ? Math.max(0, Math.round(parseSheetNum_(existingRow[col.totalBelanja])))
+        : 0,
+    Total_Diskon_Member:
+      item.Total_Diskon_Member !== undefined
+        ? Math.max(0, Math.round(parseSheetNum_(item.Total_Diskon_Member)))
+        : existingRow
+        ? Math.max(0, Math.round(parseSheetNum_(existingRow[col.totalDiskonMember])))
+        : 0,
+    Terakhir_Beli:
+      item.Terakhir_Beli !== undefined ? String(item.Terakhir_Beli || '').trim() : existingLastBuy,
   };
+
+  const targetRowNum = matchedRowIdx >= 0 ? matchedRowIdx + 1 : sheet.getLastRow() + 1;
+  writeMemberRow_(sheet, col, targetRowNum, existingRow, memberObj);
+  return memberObj;
+}
+
+function updateMemberFromTransaction_(tx) {
+  if (!tx || String(tx.Tipe_Pelanggan || '') !== 'Member') return null;
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAMES.MEMBERS);
+  if (!sheet) return null;
+  ensureSheetColumns_(sheet, HEADERS.MEMBERS);
+  const col = getMembersColumnMap_(sheet);
+  const values = sheet.getDataRange().getValues();
+  const targetIdLower = String(tx.ID_Member || '').trim().toLowerCase();
+  const targetNameLower = String(tx.Nama_Member || '').trim().toLowerCase();
+  if (!targetIdLower && (!targetNameLower || targetNameLower === '-')) return null;
+
+  let matchedIdx = -1;
+  for (let i = 1; i < values.length; i++) {
+    const rowIdLower = String(values[i][col.id] || '').trim().toLowerCase();
+    const rowNameLower = String(values[i][col.nama] || '').trim().toLowerCase();
+    if (
+      (targetIdLower && rowIdLower === targetIdLower) ||
+      (targetNameLower && targetNameLower !== '-' && rowNameLower === targetNameLower)
+    ) {
+      matchedIdx = i;
+      break;
+    }
+  }
+  if (matchedIdx < 0) return null;
+
+  const r = values[matchedIdx];
+  const paidCups = Math.max(0, Math.round(parseSheetNum_(tx.Jumlah_Cup_Member)));
+  const claimed = Boolean(tx.Catatan_Reward && String(tx.Catatan_Reward).trim() !== '');
+  const currentCups = Math.max(0, Math.round(parseSheetNum_(r[col.akumulasiCup])));
+  const nextCups = Math.max(0, currentCups + paidCups - (claimed ? 10 : 0));
+  const nextRewards = Math.max(0, Math.round(parseSheetNum_(r[col.totalReward]))) + (claimed ? 1 : 0);
+  const nextTxCount = Math.max(0, Math.round(parseSheetNum_(r[col.totalTransaksi]))) + 1;
+  const nextCupTotal = Math.max(0, Math.round(parseSheetNum_(r[col.totalCupTerbeli]))) + paidCups;
+  const nextBelanja =
+    Math.max(0, Math.round(parseSheetNum_(r[col.totalBelanja]))) +
+    Math.max(0, Math.round(parseSheetNum_(tx.Total_Akhir)));
+  const nextDiskon =
+    Math.max(0, Math.round(parseSheetNum_(r[col.totalDiskonMember]))) +
+    Math.max(0, Math.round(parseSheetNum_(tx.Total_Potongan_Member)));
+  const tanggal = String(tx.Tanggal || '').replace(/^'/, '').trim();
+  const jam = String(tx.Jam || '').replace(/^'/, '').trim();
+  const lastBuy = (tanggal + ' ' + jam).trim();
+
+  const updated = {
+    ID_Member: String(r[col.id] || '').trim(),
+    Nama_Guru: String(r[col.nama] || '').trim(),
+    Akumulasi_Cup: nextCups,
+    Total_Reward_Diklaim: nextRewards,
+    Status: String(r[col.status] || 'Aktif').trim() === 'Nonaktif' ? 'Nonaktif' : 'Aktif',
+    Total_Transaksi: nextTxCount,
+    Total_Cup_Terbeli: nextCupTotal,
+    Total_Belanja: nextBelanja,
+    Total_Diskon_Member: nextDiskon,
+    Terakhir_Beli: lastBuy,
+  };
+
+  writeMemberRow_(sheet, col, matchedIdx + 1, r, updated);
+  return updated;
 }
 
 function appendExpense_(exp) {
@@ -761,9 +952,9 @@ function deleteById_(sheetName, id) {
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(sheetName);
   if (!sheet) return false;
   const values = sheet.getDataRange().getValues();
-  const targetId = String(id || '').trim();
+  const targetId = String(id || '').trim().toLowerCase();
   for (let i = values.length - 1; i >= 1; i--) {
-    if (String(values[i][0] || '').trim() === targetId) {
+    if (String(values[i][0] || '').trim().toLowerCase() === targetId) {
       sheet.deleteRow(i + 1);
       return true;
     }
@@ -771,16 +962,16 @@ function deleteById_(sheetName, id) {
   return false;
 }
 
-function appendTransaction_(tx) {
+function appendTransaction_(tx, skipMemberUpdate) {
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAMES.TRANSAKSI);
   ensureSheetColumns_(sheet, HEADERS.TRANSAKSI);
   const values = sheet.getDataRange().getValues();
-  const invoice = String(tx.No_Invoice || '');
+  const invoice = String(tx.No_Invoice || '').trim();
 
   // Idempotent guard: prevent duplicate invoice if offline sync retries
   for (let i = 1; i < values.length; i++) {
-    if (String(values[i][0]) === invoice) {
-      return tx;
+    if (String(values[i][0] || '').trim() === invoice) {
+      return { tx: tx, member: null };
     }
   }
 
@@ -813,7 +1004,9 @@ function appendTransaction_(tx) {
   const range = sheet.getRange(nextRow, 1, 1, row.length);
   sheet.getRange(nextRow, 2, 1, 2).setNumberFormat('@');
   range.setValues([row]);
-  return tx;
+
+  const updatedMember = skipMemberUpdate ? null : updateMemberFromTransaction_(tx);
+  return { tx: tx, member: updatedMember };
 }
 
 function saveSettings_(settings) {
@@ -892,18 +1085,29 @@ function syncPushAll_(payload) {
   if (Array.isArray(payload.members)) {
     const membersSheet = getOrCreateSheet_(ss, SHEET_NAMES.MEMBERS, HEADERS.MEMBERS);
     const lastRow = membersSheet.getLastRow();
+    const lastCol = Math.max(membersSheet.getLastColumn(), HEADERS.MEMBERS.length);
+    membersSheet.getRange(1, 1, 1, HEADERS.MEMBERS.length).setValues([HEADERS.MEMBERS]);
     if (lastRow > 1) {
-      membersSheet.getRange(2, 1, lastRow - 1, HEADERS.MEMBERS.length).clearContent();
+      membersSheet.getRange(2, 1, lastRow - 1, lastCol).clearContent();
     }
     if (payload.members.length > 0) {
       const rows = payload.members.map((m) => [
         m.ID_Member ? String(m.ID_Member).trim() : 'MBR-' + Utilities.getUuid().slice(0, 6).toUpperCase(),
         String(m.Nama_Guru || '').trim(),
-        Math.max(0, Number(m.Akumulasi_Cup || 0)),
-        Math.max(0, Number(m.Total_Reward_Diklaim || 0)),
+        Math.max(0, Math.round(parseSheetNum_(m.Akumulasi_Cup))),
+        Math.max(0, Math.round(parseSheetNum_(m.Total_Reward_Diklaim))),
         m.Status === 'Nonaktif' ? 'Nonaktif' : 'Aktif',
+        Math.max(0, Math.round(parseSheetNum_(m.Total_Transaksi))),
+        Math.max(0, Math.round(parseSheetNum_(m.Total_Cup_Terbeli))),
+        Math.max(0, Math.round(parseSheetNum_(m.Total_Belanja))),
+        Math.max(0, Math.round(parseSheetNum_(m.Total_Diskon_Member))),
+        String(m.Terakhir_Beli || '').trim(),
       ]);
       membersSheet.getRange(2, 1, rows.length, 2).setNumberFormat('@');
+      membersSheet.getRange(2, 3, rows.length, 2).setNumberFormat('0');
+      membersSheet.getRange(2, 5, rows.length, 1).setNumberFormat('@');
+      membersSheet.getRange(2, 6, rows.length, 4).setNumberFormat('0');
+      membersSheet.getRange(2, 10, rows.length, 1).setNumberFormat('@');
       membersSheet.getRange(2, 1, rows.length, HEADERS.MEMBERS.length).setValues(rows);
     }
   }
@@ -936,9 +1140,10 @@ function syncPushAll_(payload) {
   }
 
   if (Array.isArray(payload.transactions)) {
+    const hasMembersPayload = Array.isArray(payload.members);
     payload.transactions.forEach((tx) => {
       if (tx && tx.No_Invoice) {
-        appendTransaction_(tx);
+        appendTransaction_(tx, hasMembersPayload);
       }
     });
   }

@@ -20,6 +20,11 @@ export interface MemberItem {
   Akumulasi_Cup: number;
   Total_Reward_Diklaim: number;
   Status: MemberStatus;
+  Total_Transaksi?: number;
+  Total_Cup_Terbeli?: number;
+  Total_Belanja?: number;
+  Total_Diskon_Member?: number;
+  Terakhir_Beli?: string;
 }
 
 export type ExpenseFundSource = 'Kas Laci (Cash)' | 'Dana Owner / Transfer / QRIS';

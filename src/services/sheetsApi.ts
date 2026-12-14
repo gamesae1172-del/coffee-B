@@ -964,6 +964,8 @@ export async function serverSyncAll(options?: {
             action: 'syncPushAll',
             menu: loadLocalMenu(),
             promo: loadLocalPromo(),
+            members: loadLocalMembers(),
+            pengeluaran: loadLocalExpenses(),
             settings: serializeSettingsForSheets(loadLocalSettings()),
           });
           setHasLocalMasterEdits(false);
@@ -974,6 +976,9 @@ export async function serverSyncAll(options?: {
           }
           for (const p of loadLocalPromo()) {
             await directGasPost(targetUrl, { action: 'savePromo', item: p }).catch(() => {});
+          }
+          for (const mb of loadLocalMembers()) {
+            await directGasPost(targetUrl, { action: 'saveMember', item: mb }).catch(() => {});
           }
           await directGasPost(targetUrl, {
             action: 'saveSettings',
@@ -1384,14 +1389,14 @@ export async function apiDeletePromo(
 export async function apiSaveMember(
   item: MemberItem,
   auth: AuthHeadersContext
-): Promise<{ synced: boolean; data?: ServerSnapshot }> {
+): Promise<{ synced: boolean; syncError?: string; data?: ServerSnapshot }> {
   return sendOwnerAction(auth, { action: 'saveMember', item });
 }
 
 export async function apiDeleteMember(
   id: string,
   auth: AuthHeadersContext
-): Promise<{ synced: boolean; data?: ServerSnapshot }> {
+): Promise<{ synced: boolean; syncError?: string; data?: ServerSnapshot }> {
   return sendOwnerAction(auth, { action: 'deleteMember', id });
 }
 
@@ -1400,7 +1405,7 @@ export async function apiResetMemberPoints(
   akumulasiCup: number,
   totalReward: number | undefined,
   auth: AuthHeadersContext
-): Promise<{ synced: boolean; data?: ServerSnapshot }> {
+): Promise<{ synced: boolean; syncError?: string; data?: ServerSnapshot }> {
   return sendOwnerAction(auth, {
     action: 'resetMemberPoints',
     id,
@@ -1515,9 +1520,55 @@ export async function apiSetGasUrl(
   });
 }
 
+function computeUpdatedMemberFromTx(
+  membersList: MemberItem[],
+  tx: TransactionRecord
+): { updatedList: MemberItem[]; updatedMember: MemberItem | null } {
+  if (tx.Tipe_Pelanggan !== 'Member') {
+    return { updatedList: membersList, updatedMember: null };
+  }
+  const targetIdLower = String(tx.ID_Member || '').trim().toLowerCase();
+  const targetNameLower = String(tx.Nama_Member || '').trim().toLowerCase();
+  const idx = membersList.findIndex((m) => {
+    const mIdLower = m.ID_Member.trim().toLowerCase();
+    const mNameLower = m.Nama_Guru.trim().toLowerCase();
+    return (
+      (targetIdLower !== '' && mIdLower === targetIdLower) ||
+      (targetNameLower !== '' && targetNameLower !== '-' && mNameLower === targetNameLower)
+    );
+  });
+  if (idx < 0) {
+    return { updatedList: membersList, updatedMember: null };
+  }
+  const current = membersList[idx];
+  const paidCups = Math.max(0, Math.round(Number(tx.Jumlah_Cup_Member || 0)));
+  const claimed = Boolean(tx.Catatan_Reward && tx.Catatan_Reward.trim() !== '');
+  const nextCups = Math.max(0, (current.Akumulasi_Cup || 0) + paidCups - (claimed ? 10 : 0));
+  const updatedMember: MemberItem = {
+    ...current,
+    Akumulasi_Cup: nextCups,
+    Total_Reward_Diklaim: (current.Total_Reward_Diklaim || 0) + (claimed ? 1 : 0),
+    Total_Transaksi: (current.Total_Transaksi || 0) + 1,
+    Total_Cup_Terbeli: (current.Total_Cup_Terbeli || 0) + paidCups,
+    Total_Belanja: (current.Total_Belanja || 0) + Math.max(0, Math.round(Number(tx.Total_Akhir || 0))),
+    Total_Diskon_Member:
+      (current.Total_Diskon_Member || 0) +
+      Math.max(0, Math.round(Number(tx.Total_Potongan_Member || 0))),
+    Terakhir_Beli: `${tx.Tanggal} ${tx.Jam}`.trim() || current.Terakhir_Beli || '',
+  };
+  const updatedList = membersList.map((m, i) => (i === idx ? updatedMember : m));
+  return { updatedList, updatedMember };
+}
+
 export async function apiAddTransaction(
   tx: TransactionRecord
-): Promise<{ synced: boolean; transaction?: TransactionRecord; data?: ServerSnapshot }> {
+): Promise<{
+  synced: boolean;
+  syncError?: string;
+  transaction?: TransactionRecord;
+  member?: MemberItem | null;
+  data?: ServerSnapshot;
+}> {
   const cleanTx = {
     No_Invoice: tx.No_Invoice,
     Tanggal: tx.Tanggal,
@@ -1554,11 +1605,14 @@ export async function apiAddTransaction(
     const json = await safeReadJsonResponse<{
       status: string;
       synced?: boolean;
+      syncError?: string;
+      message?: string;
       transaction?: TransactionRecord;
+      member?: MemberItem | null;
       data?: ServerSnapshot;
     }>(res);
     if (!res.ok || json.status === 'error') {
-      throw new Error('Server gagal menyimpan transaksi.');
+      throw new Error(json.message || 'Server gagal menyimpan transaksi.');
     }
     if (json.data) {
       const normalizedData: ServerSnapshot = {
@@ -1571,25 +1625,81 @@ export async function apiAddTransaction(
       persistSnapshotLocally(normalizedData);
       return {
         synced: json.synced !== false,
+        syncError: json.syncError,
         transaction: json.transaction,
+        member: json.member,
         data: normalizedData,
       };
     }
-    return { synced: json.synced !== false, transaction: json.transaction };
+    return {
+      synced: json.synced !== false,
+      syncError: json.syncError,
+      transaction: json.transaction,
+      member: json.member,
+    };
   } catch (err) {
+    const localResult = computeUpdatedMemberFromTx(loadLocalMembers(), tx);
+    if (localResult.updatedMember) {
+      saveLocalMembers(localResult.updatedList);
+    }
+
     if (err instanceof BackendUnavailableError) {
       const url = getSavedGasUrl();
       if (url) {
         try {
-          await directGasPost(url, { action: 'addTransaction', transaction: cleanTx });
-          return { synced: true };
-        } catch {
-          // Fall through to pending queue
+          const gasTxRes = await directGasPost(url, {
+            action: 'addTransaction',
+            transaction: cleanTx,
+          });
+          if (localResult.updatedMember) {
+            const remoteMem = (gasTxRes?.member || null) as Record<string, unknown> | null;
+            const alreadyUpdated =
+              remoteMem &&
+              Number(remoteMem.Akumulasi_Cup) === localResult.updatedMember.Akumulasi_Cup &&
+              Number(remoteMem.Total_Transaksi ?? -1) ===
+                (localResult.updatedMember.Total_Transaksi ?? 0);
+            if (!alreadyUpdated) {
+              await directGasPost(url, {
+                action: 'saveMember',
+                item: localResult.updatedMember,
+              });
+            }
+          }
+          return { synced: true, member: localResult.updatedMember };
+        } catch (gasErr) {
+          if (localResult.updatedMember) {
+            setHasLocalMasterEdits(true);
+          }
+          const pending = loadPendingTransactions();
+          savePendingTransactions([{ ...tx, syncPending: true }, ...pending]);
+          return {
+            synced: false,
+            syncError:
+              gasErr instanceof Error
+                ? gasErr.message
+                : 'Gagal mengirim transaksi / update data member ke Google Sheets.',
+            member: localResult.updatedMember,
+          };
         }
       }
+      return {
+        synced: false,
+        member: localResult.updatedMember,
+      };
+    }
+
+    if (localResult.updatedMember) {
+      setHasLocalMasterEdits(true);
     }
     const pending = loadPendingTransactions();
     savePendingTransactions([{ ...tx, syncPending: true }, ...pending]);
-    return { synced: false };
+    return {
+      synced: false,
+      syncError:
+        err instanceof Error
+          ? err.message
+          : 'Koneksi ke server / Google Sheets gagal. Data disimpan lokal sementara.',
+      member: localResult.updatedMember,
+    };
   }
 }

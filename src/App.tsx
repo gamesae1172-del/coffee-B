@@ -487,32 +487,66 @@ export default function App() {
   }, [settings, devicePrinterPrefs]);
 
   // Cashier Transaction Submission (Add-Only + real-time broadcast + Google Sheets + optional Auto Bluetooth Print)
-  const handleSubmitTransaction = async (tx: TransactionRecord) => {
+  const handleSubmitTransaction = async (
+    tx: TransactionRecord
+  ): Promise<{ synced: boolean; syncError?: string; updatedMember?: MemberItem | null }> => {
     const res = await apiAddTransaction(tx);
+    let resolvedMember: MemberItem | null = res.member ?? null;
+
     if (res.data) {
       applyServerSnapshot(res.data);
+      if (!resolvedMember && tx.Tipe_Pelanggan === 'Member' && Array.isArray(res.data.members)) {
+        const targetIdLower = String(tx.ID_Member || '').trim().toLowerCase();
+        const targetNameLower = String(tx.Nama_Member || '').trim().toLowerCase();
+        resolvedMember =
+          res.data.members.find(
+            (m) =>
+              (targetIdLower && m.ID_Member.trim().toLowerCase() === targetIdLower) ||
+              (targetNameLower &&
+                targetNameLower !== '-' &&
+                m.Nama_Guru.trim().toLowerCase() === targetNameLower)
+          ) || null;
+      }
     } else {
       const nextTx: TransactionRecord = { ...tx, syncPending: !res.synced };
       const updated = [nextTx, ...transactions];
       setTransactions(updated);
       saveLocalTransactions(updated);
-      if (tx.Tipe_Pelanggan === 'Member' && tx.ID_Member) {
+      if (tx.Tipe_Pelanggan === 'Member') {
+        const targetIdLower = String(tx.ID_Member || '').trim().toLowerCase();
+        const targetNameLower = String(tx.Nama_Member || '').trim().toLowerCase();
         const claimed = Boolean(tx.Catatan_Reward && tx.Catatan_Reward.trim() !== '');
         const paidCups = Math.max(0, Number(tx.Jumlah_Cup_Member) || 0);
         const updatedMembers = members.map((m) => {
-          if (m.ID_Member !== tx.ID_Member) return m;
+          const matchId = targetIdLower && m.ID_Member.trim().toLowerCase() === targetIdLower;
+          const matchName =
+            targetNameLower &&
+            targetNameLower !== '-' &&
+            m.Nama_Guru.trim().toLowerCase() === targetNameLower;
+          if (!matchId && !matchName) return m;
           const nextCups = Math.max(0, (m.Akumulasi_Cup || 0) + paidCups - (claimed ? 10 : 0));
-          return {
+          const nextObj: MemberItem = {
             ...m,
             Akumulasi_Cup: nextCups,
             Total_Reward_Diklaim: (m.Total_Reward_Diklaim || 0) + (claimed ? 1 : 0),
+            Total_Transaksi: (m.Total_Transaksi || 0) + 1,
+            Total_Cup_Terbeli: (m.Total_Cup_Terbeli || 0) + paidCups,
+            Total_Belanja:
+              (m.Total_Belanja || 0) + Math.max(0, Math.round(Number(tx.Total_Akhir || 0))),
+            Total_Diskon_Member:
+              (m.Total_Diskon_Member || 0) +
+              Math.max(0, Math.round(Number(tx.Total_Potongan_Member || 0))),
+            Terakhir_Beli: `${tx.Tanggal} ${tx.Jam}`.trim() || m.Terakhir_Beli || '',
           };
+          resolvedMember = nextObj;
+          return nextObj;
         });
         setMembers(updatedMembers);
         saveLocalMembers(updatedMembers);
       }
       setPendingCount(loadPendingTransactions().length + loadPendingExpenses().length);
     }
+
     const finalTx: TransactionRecord = res.transaction
       ? {
           ...tx,
@@ -528,13 +562,20 @@ export default function App() {
     if (effectiveSettings.Auto_Print_Bluetooth && bt.connected) {
       printReceiptViaBluetooth(finalTx, effectiveSettings).catch(() => {});
     }
+
+    return {
+      synced: res.synced,
+      syncError: res.syncError,
+      updatedMember: resolvedMember,
+    };
   };
 
   // Member Guru Actions (Owner Only)
   const handleSaveMember = async (item: MemberItem) => {
     setHasLocalMasterEdits(true);
-    const updated = members.some((m) => m.ID_Member === item.ID_Member)
-      ? members.map((m) => (m.ID_Member === item.ID_Member ? item : m))
+    const targetIdLower = item.ID_Member.trim().toLowerCase();
+    const updated = members.some((m) => m.ID_Member.trim().toLowerCase() === targetIdLower)
+      ? members.map((m) => (m.ID_Member.trim().toLowerCase() === targetIdLower ? item : m))
       : [...members, item];
     setMembers(updated);
     saveLocalMembers(updated);
@@ -544,13 +585,15 @@ export default function App() {
     } else if (!res.synced) {
       setPendingMasterCount((c) => Math.max(1, c));
     }
-    return { synced: res.synced };
+    return { synced: res.synced, syncError: res.syncError };
   };
 
   const handleDeleteMember = async (id: string) => {
     setHasLocalMasterEdits(true);
     const targetId = id.trim();
-    const updated = members.filter((m) => m.ID_Member.trim() !== targetId);
+    const updated = members.filter(
+      (m) => m.ID_Member.trim().toLowerCase() !== targetId.toLowerCase()
+    );
     setMembers(updated);
     saveLocalMembers(updated);
     const res = await apiDeleteMember(targetId, authHeadersContext);
@@ -559,7 +602,7 @@ export default function App() {
     } else if (!res.synced) {
       setPendingMasterCount((c) => Math.max(1, c));
     }
-    return { synced: res.synced };
+    return { synced: res.synced, syncError: res.syncError };
   };
 
   const handleResetMemberPoints = async (
@@ -568,8 +611,9 @@ export default function App() {
     totalReward?: number
   ) => {
     setHasLocalMasterEdits(true);
+    const targetIdLower = id.trim().toLowerCase();
     const updated = members.map((m) => {
-      if (m.ID_Member !== id) return m;
+      if (m.ID_Member.trim().toLowerCase() !== targetIdLower) return m;
       return {
         ...m,
         Akumulasi_Cup: Math.max(0, akumulasiCup),
@@ -585,7 +629,7 @@ export default function App() {
     } else if (!res.synced) {
       setPendingMasterCount((c) => Math.max(1, c));
     }
-    return { synced: res.synced };
+    return { synced: res.synced, syncError: res.syncError };
   };
 
   // Expense (Uang Keluar) Actions
@@ -930,8 +974,8 @@ export default function App() {
     },
     {
       id: 'member',
-      label: 'Member Guru',
-      unlocked: hasOwnerElevation,
+      label: 'Data Member Guru',
+      unlocked: true,
       Icon: GraduationCap,
     },
     { id: 'laporan', label: 'Laporan', unlocked: canReports, Icon: BarChart3 },
@@ -1135,6 +1179,7 @@ export default function App() {
               settings={effectiveSettings}
               defaultCashierName={activeAccountProfile.nama}
               allowManualDiscount={canManualDiscount}
+              gasConnected={Boolean(gasUrl)}
               cashierSession={cashierSession}
               onStartSession={handleStartCashierSession}
               onClearSession={handleClearCashierSession}
@@ -1145,6 +1190,7 @@ export default function App() {
               }}
               onOpenPrinterSettings={() => setActiveTab('printer')}
               onOpenExpenses={() => setActiveTab('uang-keluar')}
+              onOpenMembers={() => setActiveTab('member')}
             />
           )}
 
@@ -1218,25 +1264,23 @@ export default function App() {
               />
             ))}
 
-          {activeTab === 'member' &&
-            (hasOwnerElevation ? (
-              <MembersManager
-                members={members}
-                isSyncing={isSyncing}
-                pendingMasterCount={pendingMasterCount}
-                onSyncAll={handleOwnerSyncUpdates}
-                onSaveMember={handleSaveMember}
-                onDeleteMember={handleDeleteMember}
-                onResetMemberPoints={handleResetMemberPoints}
-                onLockOwner={handleLockOwner}
-              />
-            ) : (
-              <OwnerPinGate
-                expectedPin={settings.Owner_PIN}
-                sectionLabel="Database Member Khusus Guru (Khusus Owner)"
-                onUnlock={(pin) => setOwnerPinOverride(pin)}
-              />
-            ))}
+          {activeTab === 'member' && (
+            <MembersManager
+              members={members}
+              transactions={transactions}
+              canManageMembers={hasOwnerElevation}
+              isSyncing={isSyncing}
+              pendingMasterCount={pendingMasterCount}
+              onSyncAll={hasOwnerElevation ? handleOwnerSyncUpdates : undefined}
+              onRefresh={async () => {
+                await syncWithSheets().catch(() => {});
+              }}
+              onSaveMember={handleSaveMember}
+              onDeleteMember={handleDeleteMember}
+              onResetMemberPoints={handleResetMemberPoints}
+              onLockOwner={hasOwnerElevation ? handleLockOwner : undefined}
+            />
+          )}
 
           {activeTab === 'laporan' &&
             (canReports ? (

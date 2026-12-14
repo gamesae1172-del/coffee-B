@@ -23,6 +23,8 @@ import {
   ChevronDown,
   X,
   Wallet,
+  AlertTriangle,
+  CheckCircle2,
 } from 'lucide-react';
 import { useBluetoothPrinter } from '../utils/bluetoothPrinter';
 import {
@@ -55,14 +57,22 @@ interface CashierPOSProps {
   settings: StoreSettings;
   defaultCashierName?: string;
   allowManualDiscount: boolean;
+  gasConnected?: boolean;
   cashierSession: CashierSession | null;
   onStartSession: (session: CashierSession) => void;
   onClearSession: () => void;
-  onSubmitTransaction: (tx: TransactionRecord) => Promise<void>;
+  onSubmitTransaction: (
+    tx: TransactionRecord
+  ) => Promise<{
+    synced: boolean;
+    syncError?: string;
+    updatedMember?: MemberItem | null;
+  }>;
   isSyncing: boolean;
   onRefreshData: () => void;
   onOpenPrinterSettings?: () => void;
   onOpenExpenses?: () => void;
+  onOpenMembers?: () => void;
 }
 
 const QUICK_NOTES = ['Less Ice', 'No Ice', 'Less Sugar', 'Normal Sugar', 'Hot'];
@@ -85,6 +95,7 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
   members,
   defaultCashierName = '',
   allowManualDiscount,
+  gasConnected = false,
   cashierSession,
   onStartSession,
   onClearSession,
@@ -93,6 +104,7 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
   onRefreshData,
   onOpenPrinterSettings,
   onOpenExpenses,
+  onOpenMembers,
 }) => {
   const bt = useBluetoothPrinter();
   // Shift login form state
@@ -133,6 +145,11 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [checkoutError, setCheckoutError] = useState('');
   const [cartSyncNotice, setCartSyncNotice] = useState('');
+  const [checkoutBanner, setCheckoutBanner] = useState<{
+    type: 'ok' | 'warn';
+    title: string;
+    text: string;
+  } | null>(null);
 
   const activePromos = useMemo(
     () => promos.filter((p) => p.Status_Aktif === 'Aktif'),
@@ -561,7 +578,31 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
         manualDiscountAmount: manualDiscount,
       };
 
-      await onSubmitTransaction(tx);
+      const submitRes = await onSubmitTransaction(tx);
+
+      if (!submitRes.synced && (submitRes.syncError || gasConnected)) {
+        setCheckoutBanner({
+          type: 'warn',
+          title: 'Peringatan Sinkronisasi Google Sheets',
+          text:
+            submitRes.syncError ||
+            'Koneksi ke Google Sheets gagal saat menyimpan transaksi/poin member. Data sudah disimpan sementara di server/perangkat—silakan periksa koneksi lalu klik "Sinkron Sheets".',
+        });
+      } else if (selectedMember) {
+        const updatedCups =
+          submitRes.updatedMember?.Akumulasi_Cup ?? akumulasiSetelah ?? 0;
+        const rewardReadyText =
+          updatedCups >= 10
+            ? ' — Reward Gratis 1 Cup (Lecykult / Mango Kult) AKTIF!'
+            : '';
+        setCheckoutBanner({
+          type: 'ok',
+          title: `Data Member "${selectedMember.Nama_Guru}" Terupdate`,
+          text: `Progres stamp sekarang ${updatedCups}/10 cup (+${paidCupsInCart} cup)${rewardReadyText}`,
+        });
+      } else {
+        setCheckoutBanner(null);
+      }
 
       // Reset cart & member/customer state for next order
       setCart([]);
@@ -691,6 +732,16 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
               <span className="text-[#6E5647] tabular-nums">{cashierSession.shift}</span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {onOpenMembers && (
+                <button
+                  type="button"
+                  onClick={onOpenMembers}
+                  className="px-3 py-1.5 rounded-lg border border-[#E4D8C5] text-xs font-medium text-[#2C1E16] hover:bg-[#F7F1E5] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <GraduationCap className="w-3.5 h-3.5 shrink-0 text-[#B07D4F]" />
+                  <span>Data Member Guru</span>
+                </button>
+              )}
               {onOpenExpenses && (
                 <button
                   type="button"
@@ -771,6 +822,46 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
             </div>
           </div>
         </div>
+
+        {checkoutBanner && (
+          <div
+            role={checkoutBanner.type === 'warn' ? 'alert' : 'status'}
+            className={`rounded-2xl border px-4 py-3 flex items-start justify-between gap-3 ${
+              checkoutBanner.type === 'warn'
+                ? 'bg-red-50 border-red-300 text-red-900'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+            }`}
+          >
+            <div className="flex items-start gap-2.5 min-w-0">
+              {checkoutBanner.type === 'warn' ? (
+                <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              )}
+              <div className="text-xs leading-relaxed">
+                <div className="font-bold">{checkoutBanner.title}</div>
+                <div>{checkoutBanner.text}</div>
+                {onOpenMembers && checkoutBanner.type === 'ok' && (
+                  <button
+                    type="button"
+                    onClick={onOpenMembers}
+                    className="mt-1 inline-flex items-center gap-1 font-semibold text-emerald-800 underline hover:text-emerald-950 cursor-pointer"
+                  >
+                    <span>Lihat Panel Data Member Guru</span>
+                  </button>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setCheckoutBanner(null)}
+              className="p-1 rounded-lg hover:opacity-70 shrink-0 cursor-pointer"
+              aria-label="Tutup notifikasi checkout"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
         {/* Large Responsive Menu Grid */}
         {filteredMenu.length === 0 ? (
@@ -1341,7 +1432,7 @@ export const CashierPOS: React.FC<CashierPOSProps> = ({
           >
             <Printer className="w-4 h-4 shrink-0" />
             <span>
-              {isSubmitting ? 'Menyimpan Transaksi...' : 'Proses & Cetak Struk'}
+              {isSubmitting ? 'Menyimpan Transaksi...' : 'Bayar / Selesai & Cetak'}
             </span>
           </button>
         </div>
