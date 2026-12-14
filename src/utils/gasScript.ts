@@ -464,14 +464,19 @@ function readMembers_() {
       rawLastBuy instanceof Date
         ? Utilities.formatDate(rawLastBuy, tz, 'yyyy-MM-dd HH:mm')
         : String(rawLastBuy || '').replace(/^'/, '').trim();
+    const akumulasi = Math.max(0, Math.round(parseSheetNum_(r[col.akumulasiCup])));
+    const claimed = Math.max(0, Math.round(parseSheetNum_(r[col.totalReward])));
+    const rawTotalCups = Math.max(0, Math.round(parseSheetNum_(r[col.totalCupTerbeli])));
+    const totalCupTerbeli = Math.max(rawTotalCups, akumulasi + claimed * 10);
+    const unifiedStamp = Math.max(akumulasi, Math.max(0, totalCupTerbeli - claimed * 10));
     result.push({
       ID_Member: id,
       Nama_Guru: rawName,
-      Akumulasi_Cup: Math.max(0, Math.round(parseSheetNum_(r[col.akumulasiCup]))),
-      Total_Reward_Diklaim: Math.max(0, Math.round(parseSheetNum_(r[col.totalReward]))),
+      Akumulasi_Cup: unifiedStamp,
+      Total_Reward_Diklaim: claimed,
       Status: String(r[col.status] || 'Aktif').trim() === 'Nonaktif' ? 'Nonaktif' : 'Aktif',
       Total_Transaksi: Math.max(0, Math.round(parseSheetNum_(r[col.totalTransaksi]))),
-      Total_Cup_Terbeli: Math.max(0, Math.round(parseSheetNum_(r[col.totalCupTerbeli]))),
+      Total_Cup_Terbeli: totalCupTerbeli,
       Total_Belanja: Math.max(0, Math.round(parseSheetNum_(r[col.totalBelanja]))),
       Total_Diskon_Member: Math.max(0, Math.round(parseSheetNum_(r[col.totalDiskonMember]))),
       Terakhir_Beli: terakhirBeli,
@@ -856,12 +861,17 @@ function updateMemberFromTransaction_(tx) {
 
   const r = values[matchedIdx];
   const paidCups = Math.max(0, Math.round(parseSheetNum_(tx.Jumlah_Cup_Member)));
-  const claimed = Boolean(tx.Catatan_Reward && String(tx.Catatan_Reward).trim() !== '');
-  const currentCups = Math.max(0, Math.round(parseSheetNum_(r[col.akumulasiCup])));
-  const nextCups = Math.max(0, currentCups + paidCups - (claimed ? 10 : 0));
-  const nextRewards = Math.max(0, Math.round(parseSheetNum_(r[col.totalReward]))) + (claimed ? 1 : 0);
+  const prevClaimed = Math.max(0, Math.round(parseSheetNum_(r[col.totalReward])));
+  const storedStamp = Math.max(0, Math.round(parseSheetNum_(r[col.akumulasiCup])));
+  const storedTotalCups = Math.max(0, Math.round(parseSheetNum_(r[col.totalCupTerbeli])));
+  const prevTotalCups = Math.max(storedTotalCups, storedStamp + prevClaimed * 10);
+  const prevStampBalance = Math.max(storedStamp, Math.max(0, prevTotalCups - prevClaimed * 10));
+  const combinedCups = prevStampBalance + paidCups;
+  const autoRewards = Math.floor(combinedCups / 10);
+  const nextCups = combinedCups % 10;
+  const nextRewards = prevClaimed + autoRewards;
   const nextTxCount = Math.max(0, Math.round(parseSheetNum_(r[col.totalTransaksi]))) + 1;
-  const nextCupTotal = Math.max(0, Math.round(parseSheetNum_(r[col.totalCupTerbeli]))) + paidCups;
+  const nextCupTotal = prevTotalCups + paidCups;
   const nextBelanja =
     Math.max(0, Math.round(parseSheetNum_(r[col.totalBelanja]))) +
     Math.max(0, Math.round(parseSheetNum_(tx.Total_Akhir)));

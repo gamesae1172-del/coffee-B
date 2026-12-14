@@ -1400,20 +1400,6 @@ export async function apiDeleteMember(
   return sendOwnerAction(auth, { action: 'deleteMember', id });
 }
 
-export async function apiResetMemberPoints(
-  id: string,
-  akumulasiCup: number,
-  totalReward: number | undefined,
-  auth: AuthHeadersContext
-): Promise<{ synced: boolean; syncError?: string; data?: ServerSnapshot }> {
-  return sendOwnerAction(auth, {
-    action: 'resetMemberPoints',
-    id,
-    akumulasiCup,
-    totalReward,
-  });
-}
-
 export async function apiAddExpense(
   expense: ExpenseRecord,
   auth: AuthHeadersContext
@@ -1542,14 +1528,24 @@ function computeUpdatedMemberFromTx(
   }
   const current = membersList[idx];
   const paidCups = Math.max(0, Math.round(Number(tx.Jumlah_Cup_Member || 0)));
-  const claimed = Boolean(tx.Catatan_Reward && tx.Catatan_Reward.trim() !== '');
-  const nextCups = Math.max(0, (current.Akumulasi_Cup || 0) + paidCups - (claimed ? 10 : 0));
+  const prevClaimed = Math.max(0, current.Total_Reward_Diklaim || 0);
+  const prevTotalCups = Math.max(
+    current.Total_Cup_Terbeli || 0,
+    (current.Akumulasi_Cup || 0) + prevClaimed * 10
+  );
+  const prevStampBalance = Math.max(
+    current.Akumulasi_Cup || 0,
+    Math.max(0, prevTotalCups - prevClaimed * 10)
+  );
+  const combinedCups = prevStampBalance + paidCups;
+  const autoRewards = Math.floor(combinedCups / 10);
+  const nextCups = combinedCups % 10;
   const updatedMember: MemberItem = {
     ...current,
     Akumulasi_Cup: nextCups,
-    Total_Reward_Diklaim: (current.Total_Reward_Diklaim || 0) + (claimed ? 1 : 0),
+    Total_Reward_Diklaim: prevClaimed + autoRewards,
     Total_Transaksi: (current.Total_Transaksi || 0) + 1,
-    Total_Cup_Terbeli: (current.Total_Cup_Terbeli || 0) + paidCups,
+    Total_Cup_Terbeli: prevTotalCups + paidCups,
     Total_Belanja: (current.Total_Belanja || 0) + Math.max(0, Math.round(Number(tx.Total_Akhir || 0))),
     Total_Diskon_Member:
       (current.Total_Diskon_Member || 0) +

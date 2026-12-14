@@ -2,10 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Users,
   Plus,
-  Pencil,
   Trash2,
-  RotateCcw,
-  Check,
   X,
   Lock,
   RefreshCw,
@@ -34,11 +31,6 @@ interface MembersManagerProps {
   onDeleteMember: (
     id: string
   ) => Promise<{ synced: boolean; syncError?: string }>;
-  onResetMemberPoints: (
-    id: string,
-    akumulasiCup: number,
-    totalReward?: number
-  ) => Promise<{ synced: boolean; syncError?: string }>;
   onLockOwner?: () => void;
 }
 
@@ -52,7 +44,6 @@ export const MembersManager: React.FC<MembersManagerProps> = ({
   onRefresh,
   onSaveMember,
   onDeleteMember,
-  onResetMemberPoints,
   onLockOwner,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -60,12 +51,8 @@ export const MembersManager: React.FC<MembersManagerProps> = ({
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'warn'; text: string } | null>(null);
   const [detailMemberId, setDetailMemberId] = useState<string | null>(null);
 
-  // Add/Edit form state (Owner only)
-  const [editingId, setEditingId] = useState<string | null>(null);
+  // Add-only form state (Owner only; display-only for cup/stamp without edit or reset)
   const [namaGuru, setNamaGuru] = useState('');
-  const [status, setStatus] = useState<MemberStatus>('Aktif');
-  const [akumulasiCupInput, setAkumulasiCupInput] = useState('0');
-  const [totalRewardInput, setTotalRewardInput] = useState('0');
   const [isSaving, setIsSaving] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
@@ -79,24 +66,6 @@ export const MembersManager: React.FC<MembersManagerProps> = ({
     });
   };
 
-  const resetForm = () => {
-    setEditingId(null);
-    setNamaGuru('');
-    setStatus('Aktif');
-    setAkumulasiCupInput('0');
-    setTotalRewardInput('0');
-  };
-
-  const handleEdit = (m: MemberItem) => {
-    if (!canManageMembers) return;
-    setEditingId(m.ID_Member);
-    setNamaGuru(m.Nama_Guru);
-    setStatus(m.Status);
-    setAkumulasiCupInput(String(Math.max(0, m.Akumulasi_Cup || 0)));
-    setTotalRewardInput(String(Math.max(0, m.Total_Reward_Diklaim || 0)));
-    setConfirmDeleteId(null);
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canManageMembers) return;
@@ -107,9 +76,7 @@ export const MembersManager: React.FC<MembersManagerProps> = ({
     }
 
     const duplicate = members.find(
-      (m) =>
-        m.ID_Member.trim().toLowerCase() !== (editingId || '').trim().toLowerCase() &&
-        m.Nama_Guru.trim().toLowerCase() === cleanedName.toLowerCase()
+      (m) => m.Nama_Guru.trim().toLowerCase() === cleanedName.toLowerCase()
     );
     if (duplicate) {
       setFeedback({
@@ -119,33 +86,23 @@ export const MembersManager: React.FC<MembersManagerProps> = ({
       return;
     }
 
-    const nextCups = Math.max(0, Math.round(Number(akumulasiCupInput.replace(/\D/g, '')) || 0));
-    const nextRewards = Math.max(0, Math.round(Number(totalRewardInput.replace(/\D/g, '')) || 0));
-
     setIsSaving(true);
     try {
-      const existing = editingId
-        ? members.find((m) => m.ID_Member.trim().toLowerCase() === editingId.trim().toLowerCase())
-        : null;
       const payload: MemberItem = {
-        ID_Member: editingId || `MBR-${Date.now().toString(36).toUpperCase()}`,
+        ID_Member: `MBR-${Date.now().toString(36).toUpperCase()}`,
         Nama_Guru: cleanedName,
-        Akumulasi_Cup: editingId ? nextCups : existing?.Akumulasi_Cup ?? 0,
-        Total_Reward_Diklaim: editingId ? nextRewards : existing?.Total_Reward_Diklaim ?? 0,
-        Status: status,
-        Total_Transaksi: existing?.Total_Transaksi ?? 0,
-        Total_Cup_Terbeli: existing?.Total_Cup_Terbeli ?? 0,
-        Total_Belanja: existing?.Total_Belanja ?? 0,
-        Total_Diskon_Member: existing?.Total_Diskon_Member ?? 0,
-        Terakhir_Beli: existing?.Terakhir_Beli ?? '',
+        Akumulasi_Cup: 0,
+        Total_Reward_Diklaim: 0,
+        Status: 'Aktif',
+        Total_Transaksi: 0,
+        Total_Cup_Terbeli: 0,
+        Total_Belanja: 0,
+        Total_Diskon_Member: 0,
+        Terakhir_Beli: '',
       };
       const res = await onSaveMember(payload);
-      showSyncFeedback(
-        editingId ? `Data "${cleanedName}"` : `Member "${cleanedName}"`,
-        res.synced,
-        res.syncError
-      );
-      resetForm();
+      showSyncFeedback(`Member "${cleanedName}"`, res.synced, res.syncError);
+      setNamaGuru('');
     } catch (err) {
       setFeedback({
         type: 'warn',
@@ -153,23 +110,6 @@ export const MembersManager: React.FC<MembersManagerProps> = ({
       });
     } finally {
       setIsSaving(false);
-    }
-  };
-
-  const handleResetCup = async (m: MemberItem) => {
-    if (!canManageMembers) return;
-    try {
-      const res = await onResetMemberPoints(m.ID_Member, 0, undefined);
-      showSyncFeedback(
-        `Akumulasi cup "${m.Nama_Guru}" direset ke 0`,
-        res.synced,
-        res.syncError
-      );
-    } catch (err) {
-      setFeedback({
-        type: 'warn',
-        text: err instanceof Error ? err.message : 'Gagal mereset cup member.',
-      });
     }
   };
 
@@ -247,11 +187,23 @@ export const MembersManager: React.FC<MembersManagerProps> = ({
     const latestTx = memberTxs[0];
     const derivedLastBuy = latestTx ? `${latestTx.Tanggal} ${latestTx.Jam}`.trim() : '';
 
+    const claimedRewards = Math.max(0, m.Total_Reward_Diklaim || 0);
+    const totalCupTerbeli = Math.max(
+      m.Total_Cup_Terbeli || 0,
+      derivedCups,
+      (m.Akumulasi_Cup || 0) + claimedRewards * 10
+    );
+    const unclaimedCups = Math.max(0, totalCupTerbeli - claimedRewards * 10);
+    const unclaimedRewards = Math.floor(unclaimedCups / 10);
+    const stampCups = unclaimedRewards > 0 ? 10 : unclaimedCups;
+
     return {
       totalTransaksi:
         (m.Total_Transaksi || 0) > 0 ? m.Total_Transaksi || 0 : derivedTxCount,
-      totalCupTerbeli:
-        (m.Total_Cup_Terbeli || 0) > 0 ? m.Total_Cup_Terbeli || 0 : derivedCups,
+      totalCupTerbeli,
+      claimedRewards,
+      unclaimedRewards,
+      stampCups,
       totalBelanja:
         (m.Total_Belanja || 0) > 0 ? m.Total_Belanja || 0 : derivedBelanja,
       totalDiskonMember:
@@ -274,15 +226,17 @@ export const MembersManager: React.FC<MembersManagerProps> = ({
 
   const stats = useMemo(() => {
     const activeCount = members.filter((m) => m.Status === 'Aktif').length;
-    const readyRewardCount = members.filter(
-      (m) => m.Status === 'Aktif' && (m.Akumulasi_Cup || 0) >= 10
-    ).length;
+    const readyRewardCount = members.filter((m) => {
+      if (m.Status !== 'Aktif') return false;
+      const metrics = getMemberMetrics(m);
+      return metrics.unclaimedRewards > 0;
+    }).length;
     const totalRewardsClaimed = members.reduce(
       (sum, m) => sum + (m.Total_Reward_Diklaim || 0),
       0
     );
     return { activeCount, readyRewardCount, totalRewardsClaimed };
-  }, [members]);
+  }, [members, txByMemberKey]);
 
   const detailMember = useMemo(
     () => members.find((m) => m.ID_Member === detailMemberId) || null,
@@ -350,9 +304,9 @@ export const MembersManager: React.FC<MembersManagerProps> = ({
           </div>
           <div className="text-xs text-[#6E5647] leading-relaxed">
             <div className="font-semibold text-[#2C1E16] mb-0.5">
-              Aturan Isolasi Poin & Akumulasi Otomatis
+              Total Cup &amp; Stamp Reward (10 Cup) Otomatis
             </div>
-            Poin dihitung ketat per masing-masing Nama Guru (1 cup minuman berbayar = 1 stamp, sisa cup di atas 10 otomatis terbawa/carry-over saat klaim). Klik baris guru untuk melihat rincian item yang dibeli.
+            Total cup dan progres stamp (10 cup = Free 1 Cup Lecykult / Mango Kult) dihitung otomatis dari setiap transaksi kasir tanpa edit atau reset manual. Klik baris guru untuk melihat rincian item yang dibeli.
           </div>
         </div>
 
@@ -371,7 +325,7 @@ export const MembersManager: React.FC<MembersManagerProps> = ({
 
         <div className="bg-[#FFFDF9] border border-[#E4D8C5] rounded-2xl p-4">
           <div className="flex items-center justify-between text-xs text-[#6E5647] mb-1">
-            <span>Total Reward Diklaim</span>
+            <span>Total Reward Otomatis</span>
             <Gift className="w-4 h-4 text-[#B07D4F]" />
           </div>
           <div className="font-mono font-bold text-2xl text-[#2C1E16] tabular-nums">
@@ -387,7 +341,7 @@ export const MembersManager: React.FC<MembersManagerProps> = ({
         <div className="px-4 py-3 rounded-xl border border-[#E4D8C5] bg-[#FFFDF9] text-xs text-[#6E5647] flex items-center gap-2">
           <Eye className="w-4 h-4 text-[#B07D4F] shrink-0" />
           <span>
-            <strong className="text-[#2C1E16]">Mode Lihat Kasir:</strong> Data transaksi dan progres cup otomatis bertambah saat checkout selesai. Penambahan, edit, atau reset poin member hanya dilakukan oleh Owner.
+            <strong className="text-[#2C1E16]">Mode Tampil Otomatis:</strong> Total cup dan stamp reward (10 cup) langsung terupdate otomatis setiap kali checkout selesai tanpa edit atau reset manual.
           </span>
         </div>
       )}
@@ -413,25 +367,19 @@ export const MembersManager: React.FC<MembersManagerProps> = ({
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Form Tambah / Edit Member (Owner Only) */}
+        {/* Form Tambah Member (Owner Only; tanpa edit/reset poin) */}
         {canManageMembers && (
           <form
             onSubmit={handleSubmit}
             className="lg:col-span-4 bg-[#FFFDF9] border border-[#E4D8C5] rounded-2xl p-5 space-y-4"
           >
-            <div className="flex items-center justify-between">
+            <div>
               <h2 className="font-display font-bold text-lg text-[#2C1E16]">
-                {editingId ? 'Edit Data Guru' : 'Tambah Member Guru'}
+                Tambah Member Guru
               </h2>
-              {editingId && (
-                <button
-                  type="button"
-                  onClick={resetForm}
-                  className="text-xs text-[#6E5647] hover:text-[#2C1E16] underline cursor-pointer"
-                >
-                  Batal Edit
-                </button>
-              )}
+              <p className="text-[11px] text-[#6E5647] mt-0.5">
+                Poin &amp; stamp reward berjalan otomatis dari transaksi kasir (tampil saja, tanpa edit atau reset).
+              </p>
             </div>
 
             <div>
@@ -451,61 +399,14 @@ export const MembersManager: React.FC<MembersManagerProps> = ({
               </p>
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-[#2C1E16] mb-1.5">
-                Status Member
-              </label>
-              <select
-                value={status}
-                onChange={(e) => setStatus(e.target.value as MemberStatus)}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E4D8C5] text-sm text-[#2C1E16] focus:outline-none focus:ring-2 focus:ring-[#B07D4F]"
-              >
-                <option value="Aktif">Aktif</option>
-                <option value="Nonaktif">Nonaktif</option>
-              </select>
-            </div>
-
-            {editingId && (
-              <div className="p-3.5 rounded-xl bg-[#F7F1E5]/70 border border-[#E4D8C5] grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-semibold text-[#2C1E16] mb-1">
-                    Koreksi Akumulasi Cup
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={akumulasiCupInput}
-                    onChange={(e) => setAkumulasiCupInput(e.target.value.replace(/\D/g, ''))}
-                    className="w-full px-3 py-2 rounded-lg bg-white border border-[#E4D8C5] font-mono text-sm text-[#2C1E16] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#B07D4F]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-[#2C1E16] mb-1">
-                    Total Reward Diklaim
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={totalRewardInput}
-                    onChange={(e) => setTotalRewardInput(e.target.value.replace(/\D/g, ''))}
-                    className="w-full px-3 py-2 rounded-lg bg-white border border-[#E4D8C5] font-mono text-sm text-[#2C1E16] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#B07D4F]"
-                  />
-                </div>
-              </div>
-            )}
-
             <button
               type="submit"
               disabled={isSaving}
               className="w-full py-3 px-4 rounded-xl bg-[#2C1E16] hover:bg-[#3E2B20] text-[#F7F1E5] text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
             >
-              {editingId ? <Check className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+              <Plus className="w-4 h-4" />
               <span>
-                {isSaving
-                  ? 'Menyimpan...'
-                  : editingId
-                  ? 'Simpan Perubahan Member'
-                  : 'Daftarkan Member Guru'}
+                {isSaving ? 'Menyimpan...' : 'Daftarkan Member Guru'}
               </span>
             </button>
           </form>
@@ -568,8 +469,7 @@ export const MembersManager: React.FC<MembersManagerProps> = ({
                   <tr className="border-b border-[#E4D8C5] bg-[#F7F1E5]/70 text-xs font-semibold text-[#6E5647]">
                     <th className="py-3 px-4">Nama Guru</th>
                     <th className="py-3 px-3 text-center">Transaksi</th>
-                    <th className="py-3 px-3 text-center">Total Cup</th>
-                    <th className="py-3 px-4">Stamp Reward (10 Cup)</th>
+                    <th className="py-3 px-4">Total Cup &amp; Stamp Reward (10 Cup)</th>
                     <th className="py-3 px-3 text-right">Total Belanja</th>
                     <th className="py-3 px-3 text-right">Diskon Member</th>
                     <th className="py-3 px-3">Terakhir Beli</th>
@@ -579,11 +479,10 @@ export const MembersManager: React.FC<MembersManagerProps> = ({
                 </thead>
                 <tbody className="divide-y divide-[#E4D8C5] text-sm">
                   {filteredMembers.map((m) => {
-                    const cups = Math.max(0, m.Akumulasi_Cup || 0);
-                    const pct = Math.min(100, Math.round((cups / 10) * 100));
-                    const eligible = cups >= 10;
                     const isActive = m.Status === 'Aktif';
                     const metrics = getMemberMetrics(m);
+                    const pct = Math.min(100, Math.round((metrics.stampCups / 10) * 100));
+                    const eligible = metrics.unclaimedRewards > 0;
                     return (
                       <tr
                         key={m.ID_Member}
@@ -595,19 +494,19 @@ export const MembersManager: React.FC<MembersManagerProps> = ({
                             <span>{m.Nama_Guru}</span>
                           </div>
                           <div className="text-[11px] font-mono text-[#6E5647]">
-                            {m.ID_Member} · Diklaim: {m.Total_Reward_Diklaim || 0}x
+                            {m.ID_Member}
                           </div>
                         </td>
                         <td className="py-3 px-3 text-center font-mono font-semibold text-[#2C1E16] tabular-nums text-xs">
                           {metrics.totalTransaksi}x
                         </td>
-                        <td className="py-3 px-3 text-center font-mono font-semibold text-[#2C1E16] tabular-nums text-xs">
-                          {metrics.totalCupTerbeli} cup
-                        </td>
-                        <td className="py-3 px-4 min-w-[190px]">
+                        <td className="py-3 px-4 min-w-[225px]">
                           <div className="flex items-center justify-between text-xs mb-1 tabular-nums">
                             <span className="font-mono font-bold text-[#2C1E16]">
-                              {cups}/10 cup
+                              {metrics.stampCups}/10 cup
+                            </span>
+                            <span className="font-mono text-[11px] font-semibold text-[#6E5647]">
+                              Total: {metrics.totalCupTerbeli} cup
                             </span>
                           </div>
                           <div className="h-2 rounded-full bg-[#EFE7D8] overflow-hidden">
@@ -618,10 +517,20 @@ export const MembersManager: React.FC<MembersManagerProps> = ({
                               style={{ width: `${pct}%` }}
                             />
                           </div>
-                          {eligible && (
+                          {eligible ? (
                             <div className="mt-1 inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700">
                               <Gift className="w-3 h-3 shrink-0" />
-                              <span>Gratis 1 Cup (Lecykult / Mango Kult)</span>
+                              <span>
+                                Reward Otomatis Aktif: Free {metrics.unclaimedRewards}x (Lecykult / Mango Kult)
+                              </span>
+                            </div>
+                          ) : metrics.claimedRewards > 0 ? (
+                            <div className="mt-1 text-[10px] font-semibold text-emerald-700 tabular-nums">
+                              Free Cup Otomatis: {metrics.claimedRewards}x · {10 - metrics.stampCups} cup lagi
+                            </div>
+                          ) : (
+                            <div className="mt-1 text-[10px] text-[#6E5647] tabular-nums">
+                              {10 - metrics.stampCups} cup lagi untuk Free 1 Cup
                             </div>
                           )}
                         </td>
@@ -658,73 +567,53 @@ export const MembersManager: React.FC<MembersManagerProps> = ({
                               <Eye className="w-3 h-3" />
                               <span>Detail</span>
                             </button>
-                            {canManageMembers && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => handleResetCup(m)}
-                                  title="Reset akumulasi cup ke 0"
-                                  className="px-2 py-1.5 rounded-lg border border-[#E4D8C5] text-[11px] font-semibold text-[#6E5647] hover:text-[#2C1E16] hover:bg-[#F7F1E5] inline-flex items-center gap-1 cursor-pointer"
-                                >
-                                  <RotateCcw className="w-3 h-3" />
-                                  <span>Reset</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleEdit(m)}
-                                  className="p-2 rounded-lg text-[#6E5647] hover:text-[#2C1E16] hover:bg-[#F7F1E5] cursor-pointer"
-                                  aria-label={`Edit ${m.Nama_Guru}`}
-                                >
-                                  <Pencil className="w-4 h-4" />
-                                </button>
-                                {confirmDeleteId === m.ID_Member ? (
-                                  <div className="inline-flex items-center gap-1">
-                                    <button
-                                      type="button"
-                                      onClick={async () => {
-                                        try {
-                                          const res = await onDeleteMember(m.ID_Member);
-                                          setConfirmDeleteId(null);
-                                          showSyncFeedback(
-                                            `Member "${m.Nama_Guru}" dihapus`,
-                                            res.synced,
-                                            res.syncError
-                                          );
-                                        } catch (err) {
-                                          setConfirmDeleteId(null);
-                                          setFeedback({
-                                            type: 'warn',
-                                            text:
-                                              err instanceof Error
-                                                ? err.message
-                                                : 'Gagal menghapus member.',
-                                          });
-                                        }
-                                      }}
-                                      className="px-2 py-1 rounded-md bg-red-600 text-white text-[11px] font-semibold cursor-pointer"
-                                    >
-                                      Hapus
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setConfirmDeleteId(null)}
-                                      className="px-2 py-1 rounded-md border border-[#E4D8C5] text-[11px] text-[#6E5647] cursor-pointer"
-                                    >
-                                      Batal
-                                    </button>
-                                  </div>
-                                ) : (
+                            {canManageMembers &&
+                              (confirmDeleteId === m.ID_Member ? (
+                                <div className="inline-flex items-center gap-1">
                                   <button
                                     type="button"
-                                    onClick={() => setConfirmDeleteId(m.ID_Member)}
-                                    className="p-2 rounded-lg text-[#6E5647] hover:text-red-700 hover:bg-red-50 cursor-pointer"
-                                    aria-label={`Hapus ${m.Nama_Guru}`}
+                                    onClick={async () => {
+                                      try {
+                                        const res = await onDeleteMember(m.ID_Member);
+                                        setConfirmDeleteId(null);
+                                        showSyncFeedback(
+                                          `Member "${m.Nama_Guru}" dihapus`,
+                                          res.synced,
+                                          res.syncError
+                                        );
+                                      } catch (err) {
+                                        setConfirmDeleteId(null);
+                                        setFeedback({
+                                          type: 'warn',
+                                          text:
+                                            err instanceof Error
+                                              ? err.message
+                                              : 'Gagal menghapus member.',
+                                        });
+                                      }
+                                    }}
+                                    className="px-2 py-1 rounded-md bg-red-600 text-white text-[11px] font-semibold cursor-pointer"
                                   >
-                                    <Trash2 className="w-4 h-4" />
+                                    Hapus
                                   </button>
-                                )}
-                              </>
-                            )}
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    className="px-2 py-1 rounded-md border border-[#E4D8C5] text-[11px] text-[#6E5647] cursor-pointer"
+                                  >
+                                    Batal
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(m.ID_Member)}
+                                  className="p-2 rounded-lg text-[#6E5647] hover:text-red-700 hover:bg-red-50 cursor-pointer"
+                                  aria-label={`Hapus ${m.Nama_Guru}`}
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              ))}
                           </div>
                         </td>
                       </tr>
@@ -740,8 +629,7 @@ export const MembersManager: React.FC<MembersManagerProps> = ({
       {/* Modal Detail Member Guru & Rincian Item yang Dibeli */}
       {detailMember && (() => {
         const metrics = getMemberMetrics(detailMember);
-        const cups = Math.max(0, detailMember.Akumulasi_Cup || 0);
-        const eligible = cups >= 10;
+        const eligible = metrics.unclaimedRewards > 0;
         return (
           <div
             className="fixed inset-0 z-50 flex items-center justify-center bg-[#2C1E16]/70 backdrop-blur-xs p-4"
@@ -778,28 +666,28 @@ export const MembersManager: React.FC<MembersManagerProps> = ({
                   <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-semibold flex items-center gap-2">
                     <Gift className="w-4 h-4 text-emerald-600 shrink-0" />
                     <span>
-                      Status Reward Aktif: Gratis 1 Cup (Lecykult / Mango Kult) — Akumulasi saat ini {cups}/10 cup.
+                      Reward Otomatis Aktif: Gratis {metrics.unclaimedRewards} Cup (Lecykult / Mango Kult) — Total {metrics.totalCupTerbeli} cup ({metrics.stampCups}/10 cup).
                     </span>
                   </div>
                 )}
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs tabular-nums">
-                  <div className="p-3 rounded-xl bg-[#F7F1E5]/70 border border-[#E4D8C5]">
-                    <div className="text-[#6E5647]">Progres Stamp</div>
+                  <div className="sm:col-span-2 p-3 rounded-xl bg-[#F7F1E5]/70 border border-[#E4D8C5]">
+                    <div className="text-[#6E5647]">Total Cup &amp; Stamp Reward (10 Cup)</div>
                     <div className="font-mono font-bold text-base text-[#2C1E16] mt-0.5">
-                      {cups}/10 cup
+                      {metrics.totalCupTerbeli} cup · Stamp {metrics.stampCups}/10
+                    </div>
+                    <div className="text-[11px] text-[#6E5647] mt-0.5">
+                      Reward Otomatis: {metrics.claimedRewards}x diklaim
+                      {metrics.unclaimedRewards > 0
+                        ? ` · ${metrics.unclaimedRewards}x siap gratis`
+                        : ''}
                     </div>
                   </div>
                   <div className="p-3 rounded-xl bg-[#F7F1E5]/70 border border-[#E4D8C5]">
                     <div className="text-[#6E5647]">Total Transaksi</div>
                     <div className="font-mono font-bold text-base text-[#2C1E16] mt-0.5">
                       {metrics.totalTransaksi}x
-                    </div>
-                  </div>
-                  <div className="p-3 rounded-xl bg-[#F7F1E5]/70 border border-[#E4D8C5]">
-                    <div className="text-[#6E5647]">Total Cup Terbeli</div>
-                    <div className="font-mono font-bold text-base text-[#2C1E16] mt-0.5">
-                      {metrics.totalCupTerbeli} cup
                     </div>
                   </div>
                   <div className="p-3 rounded-xl bg-[#F7F1E5]/70 border border-[#E4D8C5]">

@@ -1181,28 +1181,78 @@ async function syncWithGoogleSheets(options?: {
       ? remote.members.map((rm) => {
           const norm = normalizeMemberItem(rm);
           const rawRec = rm as unknown as Record<string, unknown>;
+          const idLower = norm.ID_Member.trim().toLowerCase();
+          const nameLower = norm.Nama_Guru.trim().toLowerCase();
           const localMatch =
-            localMemberById.get(norm.ID_Member.trim().toLowerCase()) ||
-            localMemberByName.get(norm.Nama_Guru.trim().toLowerCase());
+            localMemberById.get(idLower) ||
+            localMemberByName.get(nameLower);
           const hasExtendedCols = rawRec.Total_Transaksi !== undefined;
+          let totalTx = hasExtendedCols
+            ? norm.Total_Transaksi ?? 0
+            : localMatch?.Total_Transaksi ?? 0;
+          let totalCupTerbeli = hasExtendedCols
+            ? norm.Total_Cup_Terbeli ?? 0
+            : localMatch?.Total_Cup_Terbeli ?? 0;
+          let totalBelanja = hasExtendedCols
+            ? norm.Total_Belanja ?? 0
+            : localMatch?.Total_Belanja ?? 0;
+          let totalDiskonMember = hasExtendedCols
+            ? norm.Total_Diskon_Member ?? 0
+            : localMatch?.Total_Diskon_Member ?? 0;
+          let terakhirBeli =
+            rawRec.Terakhir_Beli !== undefined
+              ? norm.Terakhir_Beli ?? ''
+              : localMatch?.Terakhir_Beli ?? '';
+
+          // Reconcile historical member transactions if newly upgraded sheet had 0 cups/stats
+          const memberTxs = mergedTx.filter((tx) => {
+            if (tx.Tipe_Pelanggan !== 'Member') return false;
+            const txId = String(tx.ID_Member || '').trim().toLowerCase();
+            const txName = String(tx.Nama_Member || '').trim().toLowerCase();
+            return (
+              (txId !== '' && txId === idLower) ||
+              (txName !== '' && txName !== '-' && txName === nameLower)
+            );
+          });
+          if (memberTxs.length > 0 && totalCupTerbeli === 0 && (norm.Akumulasi_Cup || 0) === 0) {
+            totalCupTerbeli = memberTxs.reduce(
+              (s, tx) => s + Math.max(0, Number(tx.Jumlah_Cup_Member) || 0),
+              0
+            );
+          }
+          if (memberTxs.length > 0 && totalTx === 0) {
+            totalTx = memberTxs.length;
+            totalBelanja = memberTxs.reduce((s, tx) => s + Math.max(0, Number(tx.Total_Akhir) || 0), 0);
+            totalDiskonMember = memberTxs.reduce(
+              (s, tx) => s + Math.max(0, Number(tx.Total_Potongan_Member) || 0),
+              0
+            );
+            const sorted = [...memberTxs].sort((a, b) =>
+              `${b.Tanggal} ${b.Jam}`.localeCompare(`${a.Tanggal} ${a.Jam}`)
+            );
+            if (!terakhirBeli && sorted[0]) {
+              terakhirBeli = `${sorted[0].Tanggal} ${sorted[0].Jam}`.trim();
+            }
+          }
+
+          const claimedRewards = Math.max(0, norm.Total_Reward_Diklaim || 0);
+          const unifiedTotalCups = Math.max(
+            totalCupTerbeli,
+            (norm.Akumulasi_Cup || 0) + claimedRewards * 10
+          );
+          const unifiedStamp = Math.max(
+            norm.Akumulasi_Cup || 0,
+            Math.max(0, unifiedTotalCups - claimedRewards * 10)
+          );
+
           return {
             ...norm,
-            Total_Transaksi: hasExtendedCols
-              ? norm.Total_Transaksi
-              : localMatch?.Total_Transaksi ?? 0,
-            Total_Cup_Terbeli: hasExtendedCols
-              ? norm.Total_Cup_Terbeli
-              : localMatch?.Total_Cup_Terbeli ?? 0,
-            Total_Belanja: hasExtendedCols
-              ? norm.Total_Belanja
-              : localMatch?.Total_Belanja ?? 0,
-            Total_Diskon_Member: hasExtendedCols
-              ? norm.Total_Diskon_Member
-              : localMatch?.Total_Diskon_Member ?? 0,
-            Terakhir_Beli:
-              rawRec.Terakhir_Beli !== undefined
-                ? norm.Terakhir_Beli
-                : localMatch?.Terakhir_Beli ?? '',
+            Akumulasi_Cup: unifiedStamp,
+            Total_Transaksi: totalTx,
+            Total_Cup_Terbeli: unifiedTotalCups,
+            Total_Belanja: totalBelanja,
+            Total_Diskon_Member: totalDiskonMember,
+            Terakhir_Beli: terakhirBeli,
           };
         })
       : state.members;
@@ -1646,20 +1696,31 @@ async function startServer(): Promise<void> {
           if (targetIdx >= 0) {
             const current = state.members[targetIdx];
             const paidCups = Math.max(0, Math.round(Number(tx.Jumlah_Cup_Member || 0)));
-            const claimed = Boolean(tx.Catatan_Reward && tx.Catatan_Reward.trim() !== '');
-            const nextCups = Math.max(
-              0,
-              (current.Akumulasi_Cup || 0) + paidCups - (claimed ? 10 : 0)
+            const prevClaimed = Math.max(0, current.Total_Reward_Diklaim || 0);
+            const prevTotalCups = Math.max(
+              current.Total_Cup_Terbeli || 0,
+              (current.Akumulasi_Cup || 0) + prevClaimed * 10
             );
-            const nextRewards = (current.Total_Reward_Diklaim || 0) + (claimed ? 1 : 0);
+            const prevStampBalance = Math.max(
+              current.Akumulasi_Cup || 0,
+              Math.max(0, prevTotalCups - prevClaimed * 10)
+            );
+            const combinedCups = prevStampBalance + paidCups;
+            const autoRewards = Math.floor(combinedCups / 10);
+            const nextCups = combinedCups % 10;
+            const nextRewards = prevClaimed + autoRewards;
             const nextTxCount = (current.Total_Transaksi || 0) + 1;
-            const nextTotalCups = (current.Total_Cup_Terbeli || 0) + paidCups;
+            const nextTotalCups = prevTotalCups + paidCups;
             const nextTotalBelanja =
               (current.Total_Belanja || 0) + Math.max(0, Math.round(Number(tx.Total_Akhir || 0)));
             const nextTotalDiskon =
               (current.Total_Diskon_Member || 0) +
               Math.max(0, Math.round(Number(tx.Total_Potongan_Member || 0)));
             const lastBuy = `${tx.Tanggal} ${tx.Jam}`.trim();
+
+            if (autoRewards > 0 && (!tx.Catatan_Reward || tx.Catatan_Reward.trim() === '')) {
+              tx.Catatan_Reward = `Free ${autoRewards} Cup (Otomatis 10 Cup)`;
+            }
 
             updatedMember = {
               ...current,
@@ -1875,7 +1936,6 @@ async function startServer(): Promise<void> {
       action === 'hydrateState' ||
       action === 'saveMember' ||
       action === 'deleteMember' ||
-      action === 'resetMemberPoints' ||
       action === 'saveExpense' ||
       action === 'deleteExpense';
 
@@ -2274,49 +2334,6 @@ async function startServer(): Promise<void> {
           }
         }
         res.json({ status: 'ok', synced, syncError: syncError || undefined, data: getPublicState() });
-        return;
-      }
-
-      if (action === 'resetMemberPoints') {
-        const id = String(body.id || '').trim();
-        const existing = state.members.find((m) => m.ID_Member.trim() === id);
-        if (!existing) {
-          throw new Error('Data member guru tidak ditemukan.');
-        }
-        const nextCups =
-          body.akumulasiCup !== undefined
-            ? Math.max(0, Math.round(Number(body.akumulasiCup) || 0))
-            : 0;
-        const nextRewards =
-          body.totalReward !== undefined
-            ? Math.max(0, Math.round(Number(body.totalReward) || 0))
-            : existing.Total_Reward_Diklaim;
-        const updated: MemberItem = {
-          ...existing,
-          Akumulasi_Cup: nextCups,
-          Total_Reward_Diklaim: nextRewards,
-        };
-        state.members = state.members.map((m) => (m.ID_Member.trim() === id ? updated : m));
-        markMemberDirty(id);
-        bumpVersionAndBroadcast();
-
-        let synced = false;
-        let syncError = '';
-        if (state.gasUrl) {
-          try {
-            await gasPost(state.gasUrl, { action: 'saveMember', item: updated });
-            state.pendingMasterSync.dirtyMemberIds = state.pendingMasterSync.dirtyMemberIds.filter(
-              (x) => x !== id
-            );
-            state.lastSync = new Date().toISOString();
-            synced = true;
-            bumpVersionAndBroadcast();
-          } catch (err) {
-            synced = false;
-            syncError = err instanceof Error ? err.message : 'Gagal mengupdate poin member ke Google Sheets.';
-          }
-        }
-        res.json({ status: 'ok', synced, syncError: syncError || undefined, item: updated, data: getPublicState() });
         return;
       }
 

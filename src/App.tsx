@@ -38,7 +38,6 @@ import {
   apiDeletePromo,
   apiForcePullFromSheets,
   apiHydrateServerState,
-  apiResetMemberPoints,
   apiSaveAccounts,
   apiSaveExpense,
   apiSaveMember,
@@ -515,8 +514,7 @@ export default function App() {
       if (tx.Tipe_Pelanggan === 'Member') {
         const targetIdLower = String(tx.ID_Member || '').trim().toLowerCase();
         const targetNameLower = String(tx.Nama_Member || '').trim().toLowerCase();
-        const claimed = Boolean(tx.Catatan_Reward && tx.Catatan_Reward.trim() !== '');
-        const paidCups = Math.max(0, Number(tx.Jumlah_Cup_Member) || 0);
+        const paidCups = Math.max(0, Math.round(Number(tx.Jumlah_Cup_Member) || 0));
         const updatedMembers = members.map((m) => {
           const matchId = targetIdLower && m.ID_Member.trim().toLowerCase() === targetIdLower;
           const matchName =
@@ -524,13 +522,24 @@ export default function App() {
             targetNameLower !== '-' &&
             m.Nama_Guru.trim().toLowerCase() === targetNameLower;
           if (!matchId && !matchName) return m;
-          const nextCups = Math.max(0, (m.Akumulasi_Cup || 0) + paidCups - (claimed ? 10 : 0));
+          const prevClaimed = Math.max(0, m.Total_Reward_Diklaim || 0);
+          const prevTotalCups = Math.max(
+            m.Total_Cup_Terbeli || 0,
+            (m.Akumulasi_Cup || 0) + prevClaimed * 10
+          );
+          const prevStampBalance = Math.max(
+            m.Akumulasi_Cup || 0,
+            Math.max(0, prevTotalCups - prevClaimed * 10)
+          );
+          const combinedCups = prevStampBalance + paidCups;
+          const autoRewards = Math.floor(combinedCups / 10);
+          const nextCups = combinedCups % 10;
           const nextObj: MemberItem = {
             ...m,
             Akumulasi_Cup: nextCups,
-            Total_Reward_Diklaim: (m.Total_Reward_Diklaim || 0) + (claimed ? 1 : 0),
+            Total_Reward_Diklaim: prevClaimed + autoRewards,
             Total_Transaksi: (m.Total_Transaksi || 0) + 1,
-            Total_Cup_Terbeli: (m.Total_Cup_Terbeli || 0) + paidCups,
+            Total_Cup_Terbeli: prevTotalCups + paidCups,
             Total_Belanja:
               (m.Total_Belanja || 0) + Math.max(0, Math.round(Number(tx.Total_Akhir || 0))),
             Total_Diskon_Member:
@@ -597,33 +606,6 @@ export default function App() {
     setMembers(updated);
     saveLocalMembers(updated);
     const res = await apiDeleteMember(targetId, authHeadersContext);
-    if (res.data) {
-      applyServerSnapshot(res.data);
-    } else if (!res.synced) {
-      setPendingMasterCount((c) => Math.max(1, c));
-    }
-    return { synced: res.synced, syncError: res.syncError };
-  };
-
-  const handleResetMemberPoints = async (
-    id: string,
-    akumulasiCup: number,
-    totalReward?: number
-  ) => {
-    setHasLocalMasterEdits(true);
-    const targetIdLower = id.trim().toLowerCase();
-    const updated = members.map((m) => {
-      if (m.ID_Member.trim().toLowerCase() !== targetIdLower) return m;
-      return {
-        ...m,
-        Akumulasi_Cup: Math.max(0, akumulasiCup),
-        Total_Reward_Diklaim:
-          totalReward !== undefined ? Math.max(0, totalReward) : m.Total_Reward_Diklaim,
-      };
-    });
-    setMembers(updated);
-    saveLocalMembers(updated);
-    const res = await apiResetMemberPoints(id, akumulasiCup, totalReward, authHeadersContext);
     if (res.data) {
       applyServerSnapshot(res.data);
     } else if (!res.synced) {
@@ -1277,7 +1259,6 @@ export default function App() {
               }}
               onSaveMember={handleSaveMember}
               onDeleteMember={handleDeleteMember}
-              onResetMemberPoints={handleResetMemberPoints}
               onLockOwner={hasOwnerElevation ? handleLockOwner : undefined}
             />
           )}
